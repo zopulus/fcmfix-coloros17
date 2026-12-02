@@ -64,10 +64,9 @@ internal fun CouiAppsScreen(
     apps: List<InstalledApp>,
     onConfigChange: (FcmfixConfig) -> Unit,
     onReload: () -> Unit,
-    onBack: (() -> Unit)? = null,
-    search: CouiAppsSearch = rememberCouiAppsSearch(),
-    visit: Int = 0,
-    bottomBarPadding: PaddingValues = PaddingValues(0.dp),
+    search: CouiAppsSearch,
+    visit: Int,
+    bottomBarPadding: PaddingValues,
 ) {
     var filter by rememberSaveable { mutableStateOf(AppFilter.ALL) }
     val listState = rememberLazyListState()
@@ -94,9 +93,6 @@ internal fun CouiAppsScreen(
             if (!search.expanded) {
                 CouiAppListActions(state, apps, filter, { filter = it }, editApps)
             }
-        },
-        onBack = onBack?.let { goBack ->
-            { if (search.expanded) search.expanded = false else goBack() }
         },
     ) { padding, behavior ->
         CouiAppsPage(

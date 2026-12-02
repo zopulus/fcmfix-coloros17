@@ -3,13 +3,17 @@ package io.github.zopulus.ffc.ui
 import android.os.Build
 import android.system.Os
 import android.system.OsConstants
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.res.stringResource
 import io.github.suqi8.coui.kmp.basic.*
 import io.github.suqi8.coui.kmp.icon.COUIIcons
@@ -19,11 +23,6 @@ import io.github.suqi8.coui.kmp.icon.extended.Settings
 import io.github.suqi8.coui.kmp.icon.extended.Info
 import io.github.suqi8.coui.kmp.blur.layerBackdrop
 import io.github.suqi8.coui.kmp.effect.LocalMaterialBackdrop
-import io.github.suqi8.coui.kmp.nav.core.NavDisplay
-import io.github.suqi8.coui.kmp.nav.core.NavDisplayEffects
-import io.github.suqi8.coui.kmp.nav.core.NavKey
-import io.github.suqi8.coui.kmp.nav.core.rememberNavBackStack
-import io.github.suqi8.coui.kmp.nav.core.rememberNavSystemCornerRadius
 import io.github.suqi8.coui.kmp.preference.ArrowPreference
 import io.github.suqi8.coui.kmp.theme.COUITheme
 import io.github.suqi8.coui.kmp.theme.ColorSchemeMode
@@ -32,8 +31,8 @@ import io.github.zopulus.ffc.FcmfixConfig
 import io.github.zopulus.ffc.FcmfixUiState
 import io.github.zopulus.ffc.InstalledApp
 import io.github.zopulus.ffc.R
+import io.github.zopulus.ffc.stats.StatisticsSnapshot
 import kotlinx.coroutines.launch
-import kotlinx.serialization.Serializable
 
 @Composable
 internal fun FcmfixInterface(
@@ -43,6 +42,7 @@ internal fun FcmfixInterface(
     onTabChange: (MainTab) -> Unit,
     state: FcmfixUiState,
     apps: List<InstalledApp>,
+    statistics: StatisticsSnapshot,
     versionName: String,
     launcherIconHidden: Boolean,
     onConfigChange: (FcmfixConfig) -> Unit,
@@ -51,48 +51,54 @@ internal fun FcmfixInterface(
     onOpenProject: () -> Unit,
     onReloadApps: () -> Unit,
 ) {
-    when (style) {
-        InterfaceStyle.MD3 -> FcmfixTheme {
-            FcmfixApp(
-                initialTab = initialTab,
-                style = style,
-                onTabChange = onTabChange,
-                onStyleChange = onStyleChange,
-                state = state,
-                apps = apps,
-                versionName = versionName,
-                launcherIconHidden = launcherIconHidden,
-                onConfigChange = onConfigChange,
-                onLauncherIconHiddenChange = onLauncherIconHiddenChange,
-                onOpenDiagnostics = onOpenDiagnostics,
-                onOpenProject = onOpenProject,
-                onReloadApps = onReloadApps,
-            )
-        }
-        InterfaceStyle.COUI -> COUITheme(controller = remember { ThemeController(ColorSchemeMode.System) }) {
-            CouiFcmfixApp(
-                initialTab = initialTab,
-                onStyleChange = onStyleChange,
-                onTabChange = onTabChange,
-                style = style,
-                state = state,
-                apps = apps,
-                versionName = versionName,
-                launcherIconHidden = launcherIconHidden,
-                onConfigChange = onConfigChange,
-                onLauncherIconHiddenChange = onLauncherIconHiddenChange,
-                onOpenDiagnostics = onOpenDiagnostics,
-                onOpenProject = onOpenProject,
-                onReloadApps = onReloadApps,
-            )
+    val statisticsSelection = rememberSaveable { mutableStateOf<Long?>(null) }
+    Box(
+        Modifier.fillMaxSize().resetStatisticsOnBlankTap(
+            initialTab == MainTab.STATISTICS && statisticsSelection.value != null,
+            statisticsSelection,
+        )
+    ) {
+        when (style) {
+            InterfaceStyle.MD3 -> FcmfixTheme {
+                FcmfixApp(
+                    initialTab = initialTab,
+                    style = style,
+                    onTabChange = onTabChange,
+                    onStyleChange = onStyleChange,
+                    state = state,
+                    apps = apps,
+                    statistics = statistics,
+                    statisticsSelection = statisticsSelection,
+                    versionName = versionName,
+                    launcherIconHidden = launcherIconHidden,
+                    onConfigChange = onConfigChange,
+                    onLauncherIconHiddenChange = onLauncherIconHiddenChange,
+                    onOpenDiagnostics = onOpenDiagnostics,
+                    onOpenProject = onOpenProject,
+                    onReloadApps = onReloadApps,
+                )
+            }
+            InterfaceStyle.COUI -> COUITheme(controller = remember { ThemeController(ColorSchemeMode.System) }) {
+                CouiFcmfixApp(
+                    initialTab = initialTab,
+                    onStyleChange = onStyleChange,
+                    onTabChange = onTabChange,
+                    style = style,
+                    state = state,
+                    apps = apps,
+                    statistics = statistics,
+                    statisticsSelection = statisticsSelection,
+                    versionName = versionName,
+                    launcherIconHidden = launcherIconHidden,
+                    onConfigChange = onConfigChange,
+                    onLauncherIconHiddenChange = onLauncherIconHiddenChange,
+                    onOpenDiagnostics = onOpenDiagnostics,
+                    onOpenProject = onOpenProject,
+                    onReloadApps = onReloadApps,
+                )
+            }
         }
     }
-}
-
-@Serializable
-private sealed interface CouiRoute : NavKey {
-    @Serializable data object Tabs : CouiRoute
-    @Serializable data object Apps : CouiRoute
 }
 
 @Composable
@@ -103,6 +109,8 @@ private fun CouiFcmfixApp(
     onTabChange: (MainTab) -> Unit,
     state: FcmfixUiState,
     apps: List<InstalledApp>,
+    statistics: StatisticsSnapshot,
+    statisticsSelection: MutableState<Long?>,
     versionName: String,
     launcherIconHidden: Boolean,
     onConfigChange: (FcmfixConfig) -> Unit,
@@ -111,73 +119,73 @@ private fun CouiFcmfixApp(
     onOpenProject: () -> Unit,
     onReloadApps: () -> Unit,
 ) {
-    val backStack = rememberNavBackStack<CouiRoute>(CouiRoute.Tabs)
-    val goBack: () -> Unit = { if (backStack.size > 1) backStack.removeLastOrNull() }
-    val openPage: (CouiRoute) -> Unit = { if (backStack.size == 1) backStack.add(it) }
-
-    NavDisplay(
-        backStack = backStack,
-        modifier = Modifier.fillMaxSize(),
-        onBack = goBack,
-        effects = NavDisplayEffects(
-            cornerClipRadius = rememberNavSystemCornerRadius(),
-            blockInputDuringTransition = true,
-            backdropColor = COUITheme.colorScheme.backgroundWithCard,
-        ),
-    ) {
-        entry<CouiRoute.Tabs> {
-            CouiTabs(
-                initialTab = initialTab,
-                onTabChange = onTabChange,
-                home = { padding ->
-                    CouiPageScaffold(
-                        title = "Fcmfix",
-                        subtitle = stringResource(R.string.home_subtitle),
-                        scrollBehavior = COUIScrollBehavior(),
-                    ) { pagePadding, behavior ->
-                        CouiPageList(rememberLazyListState(), pagePadding.withBottomBar(padding), behavior) {
-                            couiHomeItems(
-                                state, apps, versionName,
-                                { openPage(CouiRoute.Apps) },
-                                onOpenDiagnostics, onOpenProject,
-                            )
-                        }
-                    }
-                },
-                apps = { search, visit, padding ->
-                    CouiAppsScreen(
-                        state, apps, onConfigChange, onReloadApps,
-                        search = search, visit = visit, bottomBarPadding = padding,
+    CouiTabs(
+        initialTab = initialTab,
+        onTabChange = onTabChange,
+        home = { padding, openTab ->
+            CouiPageScaffold(
+                title = "Fcmfix",
+                subtitle = stringResource(R.string.home_subtitle),
+                scrollBehavior = COUIScrollBehavior(),
+            ) { pagePadding, behavior ->
+                CouiPageList(rememberLazyListState(), pagePadding.withBottomBar(padding), behavior) {
+                    couiHomeItems(
+                        state, apps, statistics, versionName,
+                        { openTab(MainTab.APPS) }, { openTab(MainTab.STATISTICS) },
+                        onOpenDiagnostics, onOpenProject,
                     )
-                },
-                settings = { padding ->
-                    CouiSettingsScreen(
-                        state.config, launcherIconHidden, style, onStyleChange,
-                        onConfigChange, onLauncherIconHiddenChange,
-                        bottomBarPadding = padding,
-                    )
-                },
+                }
+            }
+        },
+        statistics = { padding ->
+            CouiPageScaffold(
+                title = stringResource(MainTab.STATISTICS.title),
+                scrollBehavior = COUIScrollBehavior(),
+            ) { pagePadding, behavior ->
+                val listState = rememberLazyListState()
+                StatisticsPage(statistics, apps, style, statisticsSelection) { content ->
+                    CouiPageList(listState, pagePadding.withBottomBar(padding), behavior, content = content)
+                }
+            }
+        },
+        apps = { search, visit, padding ->
+            CouiAppsScreen(
+                state, apps, onConfigChange, onReloadApps,
+                search = search, visit = visit, bottomBarPadding = padding,
             )
-        }
-        entry<CouiRoute.Apps> {
-            CouiAppsScreen(state, apps, onConfigChange, onReloadApps, onBack = goBack)
-        }
-    }
+        },
+        settings = { padding ->
+            CouiSettingsScreen(
+                state.config, launcherIconHidden, style, onStyleChange,
+                onConfigChange, onLauncherIconHiddenChange,
+                bottomBarPadding = padding,
+            )
+        },
+    )
 }
 
 @Composable
 private fun CouiTabs(
     initialTab: MainTab,
     onTabChange: (MainTab) -> Unit,
-    home: @Composable (PaddingValues) -> Unit,
+    home: @Composable (PaddingValues, (MainTab) -> Unit) -> Unit,
+    statistics: @Composable (PaddingValues) -> Unit,
     apps: @Composable (CouiAppsSearch, Int, PaddingValues) -> Unit,
     settings: @Composable (PaddingValues) -> Unit,
 ) {
-    val pager = rememberPagerState(initialPage = initialTab.ordinal, pageCount = { MainTab.entries.size })
+    val pager = key(MainTab.entries.size) {
+        rememberPagerState(initialPage = initialTab.ordinal, pageCount = { MainTab.entries.size })
+    }
     val scope = rememberCoroutineScope()
     val search = rememberCouiAppsSearch()
     val searchInProgress by remember(search) {
         derivedStateOf { search.expanded || search.motion.progress > 0f || search.motion.isResultsVisible }
+    }
+    BackHandler(enabled = search.expanded) { search.expanded = false }
+    val openTab: (MainTab) -> Unit = { tab ->
+        if (!searchInProgress && pager.targetPage != tab.ordinal) {
+            scope.launch { pager.animateScrollToPage(tab.ordinal) }
+        }
     }
     LaunchedEffect(pager.settledPage) { onTabChange(MainTab.entries[pager.settledPage]) }
 
@@ -192,13 +200,10 @@ private fun CouiTabs(
                         FloatingNavigationBarItem(
                             selected = pager.currentPage == tab.ordinal,
                             enabled = !search.expanded,
-                            onClick = {
-                                if (!searchInProgress && pager.targetPage != tab.ordinal) {
-                                    scope.launch { pager.animateScrollToPage(tab.ordinal) }
-                                }
-                            },
+                            onClick = { openTab(tab) },
                             icon = when (tab) {
                                 MainTab.HOME -> COUIIcons.Home
+                                MainTab.STATISTICS -> ImageVector.vectorResource(R.drawable.ic_statistics)
                                 MainTab.APPS -> COUIIcons.ListView
                                 MainTab.SETTINGS -> COUIIcons.Settings
                             },
@@ -216,7 +221,8 @@ private fun CouiTabs(
             userScrollEnabled = !searchInProgress,
         ) { page ->
             when (MainTab.entries[page]) {
-                MainTab.HOME -> home(bottomBarPadding)
+                MainTab.HOME -> home(bottomBarPadding, openTab)
+                MainTab.STATISTICS -> statistics(bottomBarPadding)
                 MainTab.APPS -> apps(search, pager.settledPage, bottomBarPadding)
                 MainTab.SETTINGS -> settings(bottomBarPadding)
             }
@@ -227,8 +233,10 @@ private fun CouiTabs(
 private fun LazyListScope.couiHomeItems(
     state: FcmfixUiState,
     apps: List<InstalledApp>,
+    statistics: StatisticsSnapshot,
     versionName: String,
     openApps: () -> Unit,
+    openStatistics: () -> Unit,
     openDiagnostics: () -> Unit,
     openProject: () -> Unit,
 ) {
@@ -294,6 +302,14 @@ private fun LazyListScope.couiHomeItems(
                         },
                         startAction = { CouiRowIcon(R.drawable.ic_notifications) },
                         onClick = openApps,
+                    )
+                }
+                item {
+                    ArrowPreference(
+                        title = stringResource(R.string.stats_title),
+                        summary = statisticsSummary(statistics),
+                        startAction = { CouiRowIcon(R.drawable.ic_statistics) },
+                        onClick = openStatistics,
                     )
                 }
             }

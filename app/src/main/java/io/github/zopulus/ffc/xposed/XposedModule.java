@@ -329,14 +329,22 @@ public abstract class XposedModule {
         if (context == null) return false;
         if (!updateReceiverRegistered) {
             try {
-                IntentFilter filter = new IntentFilter(SELF_PACKAGE_NAME + ".update.config");
+                IntentFilter filter = new IntentFilter(ConfigSchema.ACTION_UPDATE_CONFIG);
+                if ("android".equals(getSelfPackageName())) {
+                    filter.addAction(ConfigSchema.ACTION_REFRESH_STATISTICS);
+                }
                 BroadcastReceiver receiver = new BroadcastReceiver() {
                     public void onReceive(Context receiverContext, Intent intent) {
-                        if (intent != null && (SELF_PACKAGE_NAME + ".update.config").equals(intent.getAction())) {
+                        if (intent == null) return;
+                        String action = intent.getAction();
+                        if (ConfigSchema.ACTION_UPDATE_CONFIG.equals(action)) {
                             onUpdateConfig();
                             if (intent.getBooleanExtra(ConfigSchema.EXTRA_SERVICE_CONNECTED, false)) {
                                 for (XposedModule instance : instances) instance.onServiceConnected();
                             }
+                        } else if (ConfigSchema.ACTION_REFRESH_STATISTICS.equals(action)
+                                && "android".equals(getSelfPackageName())) {
+                            PushEventReporter.requestUiRefresh(context);
                         }
                     }
                 };

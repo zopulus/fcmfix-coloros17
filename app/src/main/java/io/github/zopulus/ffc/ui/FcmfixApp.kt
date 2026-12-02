@@ -78,6 +78,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberTopAppBarState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -107,6 +108,7 @@ import kotlinx.coroutines.launch
 import io.github.zopulus.ffc.FcmfixConfig
 import io.github.zopulus.ffc.FcmfixUiState
 import io.github.zopulus.ffc.InstalledApp
+import io.github.zopulus.ffc.stats.StatisticsSnapshot
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -117,6 +119,8 @@ internal fun FcmfixApp(
     onStyleChange: (InterfaceStyle) -> Unit,
     state: FcmfixUiState,
     apps: List<InstalledApp>,
+    statistics: StatisticsSnapshot,
+    statisticsSelection: MutableState<Long?>,
     versionName: String,
     launcherIconHidden: Boolean,
     onConfigChange: (FcmfixConfig) -> Unit,
@@ -125,7 +129,9 @@ internal fun FcmfixApp(
     onOpenProject: () -> Unit,
     onReloadApps: () -> Unit
 ) {
-    val pagerState = rememberPagerState(initialPage = initialTab.ordinal, pageCount = { MainTab.entries.size })
+    val pagerState = key(MainTab.entries.size) {
+        rememberPagerState(initialPage = initialTab.ordinal, pageCount = { MainTab.entries.size })
+    }
     val coroutineScope = rememberCoroutineScope()
     val selectedTab = MainTab.entries[pagerState.currentPage]
     LaunchedEffect(pagerState.settledPage) { onTabChange(MainTab.entries[pagerState.settledPage]) }
@@ -151,11 +157,13 @@ internal fun FcmfixApp(
                 MainTab.entries.forEach { tab ->
                     val selectedIcon = when (tab) {
                         MainTab.HOME -> Icons.Filled.Home
+                        MainTab.STATISTICS -> ImageVector.vectorResource(R.drawable.ic_statistics)
                         MainTab.APPS -> Icons.AutoMirrored.Filled.List
                         MainTab.SETTINGS -> Icons.Filled.Settings
                     }
                     val unselectedIcon = when (tab) {
                         MainTab.HOME -> Icons.Outlined.Home
+                        MainTab.STATISTICS -> selectedIcon
                         MainTab.APPS -> Icons.AutoMirrored.Outlined.List
                         MainTab.SETTINGS -> Icons.Outlined.Settings
                     }
@@ -252,11 +260,18 @@ internal fun FcmfixApp(
                     modifier = pageModifier,
                     state = state,
                     apps = apps,
+                    statistics = statistics,
                     versionName = versionName,
+                    onOpenStatistics = {
+                        coroutineScope.launch { pagerState.animateScrollToPage(MainTab.STATISTICS.ordinal) }
+                    },
                     onOpenApps = { coroutineScope.launch { pagerState.animateScrollToPage(MainTab.APPS.ordinal) } },
                     onOpenDiagnostics = onOpenDiagnostics,
                     onOpenProject = onOpenProject
                 )
+                MainTab.STATISTICS -> StatisticsPage(statistics, apps, style, statisticsSelection) { content ->
+                    LazyColumn(modifier = pageModifier, contentPadding = PaddingValues(bottom = 16.dp), content = content)
+                }
                 MainTab.APPS -> AppsScreen(
                     modifier = pageModifier,
                     session = appListSession,
@@ -286,8 +301,10 @@ private fun HomeScreen(
     modifier: Modifier,
     state: FcmfixUiState,
     apps: List<InstalledApp>,
+    statistics: StatisticsSnapshot,
     versionName: String,
     onOpenApps: () -> Unit,
+    onOpenStatistics: () -> Unit,
     onOpenDiagnostics: () -> Unit,
     onOpenProject: () -> Unit
 ) {
@@ -312,6 +329,12 @@ private fun HomeScreen(
                         else -> stringResource(R.string.apps_count, allowedFcmCount, apps.size)
                     },
                     onClick = onOpenApps
+                ),
+                HomeInfoItem(
+                    icon = ImageVector.vectorResource(R.drawable.ic_statistics),
+                    title = stringResource(R.string.stats_title),
+                    summary = statisticsSummary(statistics),
+                    onClick = onOpenStatistics,
                 )
             )
         )

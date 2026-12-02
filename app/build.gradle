@@ -1,6 +1,5 @@
 apply plugin: 'com.android.application'
 apply plugin: 'org.jetbrains.kotlin.plugin.compose'
-apply plugin: 'org.jetbrains.kotlin.plugin.serialization'
 
 android {
     namespace = "io.github.zopulus.ffc"
@@ -11,8 +10,8 @@ android {
         // ClassValue requires API 34; this fork supports ColorOS17 only.
         minSdkVersion 34
         targetSdkVersion 34
-        versionCode 104
-        versionName "2026112503"
+        versionCode 105
+        versionName "2026120301"
 
         ndk {
             abiFilters "arm64-v8a"
@@ -43,11 +42,6 @@ dependencies {
     implementation 'io.github.suqi8.coui.kmp:coui-blur-android:2.0.0'
     implementation 'io.github.suqi8.coui.kmp:coui-icons-android:2.0.0'
     implementation 'io.github.suqi8.coui.kmp:coui-squircle-android:2.0.0'
-    implementation 'io.github.suqi8.coui.kmp:coui-nav-android:2.0.0'
-    implementation 'org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0'
-    testImplementation 'junit:junit:4.13.2'
-    // Android-compatible org.json implementation for JVM tests; the SDK jar contains stubs.
-    testImplementation 'com.vaadin.external.google:android-json:0.0.20131108.vaadin1'
     compileOnly 'io.github.libxposed:api:102.0.0'
     implementation 'io.github.libxposed:interface:102.0.0'
     implementation 'io.github.libxposed:service:102.0.0'

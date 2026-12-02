@@ -39,6 +39,8 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import io.github.zopulus.ffc.stats.StatisticsSnapshot
+import io.github.zopulus.ffc.stats.observePushStatistics
 import io.github.zopulus.ffc.ui.AppListRefresh
 import io.github.zopulus.ffc.ui.FcmfixInterface
 import io.github.zopulus.ffc.ui.InterfaceStyle
@@ -47,6 +49,7 @@ import io.github.zopulus.ffc.util.IceboxUtils
 import io.github.libxposed.service.XposedService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -91,6 +94,7 @@ private object ConfigMemory {
     val mainHandler = Handler(Looper.getMainLooper())
     val state = androidx.compose.runtime.mutableStateOf(FcmfixUiState())
     val installedApps = androidx.compose.runtime.mutableStateOf<List<InstalledApp>>(emptyList())
+    val statistics = androidx.compose.runtime.mutableStateOf(StatisticsSnapshot())
     val appListRefresh = AppListRefresh()
     var lastChangedSequence = -1
     var lastLocale: Locale? = null
@@ -150,6 +154,21 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        val statistics = ConfigMemory.statistics
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                launch {
+                    while (true) {
+                        applicationContext.sendBroadcast(
+                            Intent(ACTION_REFRESH_STATISTICS).addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY)
+                        )
+                        delay(60_000L)
+                    }
+                }
+                applicationContext.observePushStatistics().collect { statistics.value = it }
+            }
+        }
+
         registerPackageChanges()
         val interfacePreferences = getSharedPreferences("interface", MODE_PRIVATE)
         setContent {
@@ -170,6 +189,7 @@ class MainActivity : ComponentActivity() {
                 },
                 state = uiState.value,
                 apps = installedApps.value,
+                statistics = statistics.value,
                 versionName = BuildConfig.VERSION_NAME,
                 launcherIconHidden = launcherIconHidden.value,
                 onConfigChange = ::updateConfig,

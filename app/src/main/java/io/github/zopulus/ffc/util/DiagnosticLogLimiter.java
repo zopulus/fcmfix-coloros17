@@ -49,7 +49,4 @@ public final class DiagnosticLogLimiter {
         return result;
     }
 
-    synchronized int trackedKeys() {
-        return lastEmitted.size();
-    }
 }

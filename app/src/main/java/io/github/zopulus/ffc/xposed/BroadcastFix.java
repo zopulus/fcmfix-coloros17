@@ -14,6 +14,7 @@ import io.github.zopulus.ffc.util.IceboxUtils;
 import io.github.zopulus.ffc.util.FcmTrust;
 
 public class BroadcastFix extends XposedModule {
+    private static final ThreadLocal<Boolean> RECORDING_BROADCAST = new ThreadLocal<>();
     public BroadcastFix(ClassLoader classLoader) {
         super(classLoader);
         HookInstaller.install("broadcast entry point", this::startHookBroadcastEntryPoints);
@@ -159,13 +160,25 @@ public class BroadcastFix extends XposedModule {
                     }
                     if (!isBootComplete || !FcmTrust.isDeliveryBroadcast(intent.getAction())) return;
                     String target = explicitTarget(intent);
-                    if (target == null || !targetIsAllow(target)) return;
+                    if (target == null) return;
                     if (entry) {
                         int callerUid = android.os.Binder.getCallingUid();
                         if (!isGmsUid(callerUid)) {
-                            logOnce("FCM rejected: untrusted sender uid=" + callerUid + ", target=" + target);
+                            if (targetIsAllow(target)) {
+                                logOnce("FCM rejected: untrusted sender uid=" + callerUid + ", target=" + target);
+                            }
                             return;
                         }
+                        if (RECORDING_BROADCAST.get() == null) {
+                            RECORDING_BROADCAST.set(true);
+                            long observedAt = System.currentTimeMillis();
+                            param.addFinallyAction(() -> {
+                                RECORDING_BROADCAST.remove();
+                                PushEventReporter.broadcast(context, target, intent, observedAt,
+                                        param.hasThrowable(), param.getResult());
+                            });
+                        }
+                        if (!targetIsAllow(target)) return;
                         param.addFinallyAction(FcmTrust.enter(target, callerUid));
                         printLog("FCM trusted sender: uid=" + callerUid + ", target=" + target, true);
                         int targetUid = OplusProxyFix.beginFcmDeliveryWindow(target);
@@ -183,7 +196,7 @@ public class BroadcastFix extends XposedModule {
                         // Activation may wait; refresh attribution after that wait.
                         if (activationAttempted) OplusProxyFix.unfreeze(target);
                         else OplusProxyFix.unfreeze(target, targetUid);
-                    } else if (!FcmTrust.matches(intent.getAction(), target)) {
+                    } else if (!FcmTrust.matches(intent.getAction(), target) || !targetIsAllow(target)) {
                         return;
                     }
                     intent.addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES);

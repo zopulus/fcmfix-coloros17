@@ -19,8 +19,9 @@ internal enum class InterfaceStyle(val preferenceValue: String, val title: Int) 
     }
 }
 
-internal enum class MainTab(val title: Int) {
+internal enum class MainTab(@StringRes val title: Int) {
     HOME(R.string.nav_home),
+    STATISTICS(R.string.nav_statistics),
     APPS(R.string.nav_apps),
     SETTINGS(R.string.nav_settings)
 }

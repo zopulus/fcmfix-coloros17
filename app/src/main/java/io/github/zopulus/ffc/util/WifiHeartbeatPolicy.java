@@ -108,10 +108,6 @@ public final class WifiHeartbeatPolicy {
         probeAckRescheduledElapsed = 0L;
     }
 
-    public synchronized int currentTier() {
-        return enabled && activeWifiHandle != 0L ? tier : TIER_NONE;
-    }
-
     /** Called from PowerManagerService#acquireWakeLockInternal for GMS transport wakelocks. */
     public synchronized int onGmsWakeLockAcquired(String tag, long nowElapsed) {
         if (!enabled || activeWifiHandle == 0L || tag == null) return TIER_NONE;

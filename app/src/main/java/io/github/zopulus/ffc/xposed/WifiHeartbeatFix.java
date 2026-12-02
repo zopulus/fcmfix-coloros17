@@ -110,6 +110,7 @@ public class WifiHeartbeatFix extends XposedModule {
             selected = primaryWifiHandle;
         }
         policy.onWifiChanged(selected, SystemClock.elapsedRealtime());
+        if (isBootComplete) PushEventReporter.requestDiagnostics(context, true);
     }
 
     private void startWakeLockHook() throws ReflectiveOperationException {
@@ -174,9 +175,12 @@ public class WifiHeartbeatFix extends XposedModule {
                 Object alarm = param.args[0];
                 if (alarm == null) return;
                 try {
-                    if (!WifiHeartbeatPolicy.TAG_HB_ALARM.equals(listenerTagField.get(alarm))) return;
+                    Object tag = listenerTagField.get(alarm);
+                    boolean heartbeat = WifiHeartbeatPolicy.TAG_HB_ALARM.equals(tag);
+                    if (!heartbeat && !WifiHeartbeatPolicy.TAG_CONN_ALARM.equals(tag)) return;
                     if (!WifiHeartbeatPolicy.GMS_PACKAGE.equals(packageNameField.get(alarm))) return;
-
+                    if (isBootComplete) PushEventReporter.requestDiagnostics(context, !heartbeat);
+                    if (!heartbeat) return;
                     if (!networkCallbackRegistered) ensureNetworkCallbackRegistered();
                     long now = SystemClock.elapsedRealtime();
                     long requestedWhen = whenElapsedField.getLong(alarm);

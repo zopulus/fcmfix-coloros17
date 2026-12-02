@@ -8,6 +8,8 @@ import android.net.Uri;
 import android.os.Binder;
 import android.os.Bundle;
 import android.os.Process;
+import io.github.zopulus.ffc.stats.PushEvent;
+import io.github.zopulus.ffc.stats.PushEventStore;
 import io.github.zopulus.ffc.util.ConfigFile;
 import io.github.zopulus.ffc.util.ConfigSchema;
 import io.github.zopulus.ffc.util.ConfigCodec;
@@ -36,22 +38,27 @@ public class ConfigProvider extends ContentProvider {
         if (!"/config".equals(uri.getPath())) return data;
         try {
             org.json.JSONObject local = ConfigFile.read(getContext());
-            ConfigSnapshot snapshot = ConfigCodec.fromJson(local);
+            ConfigCodec.fromJson(local);
             if (ConfigSchema.HOOK_SNAPSHOT.equals(selection)) {
                 // The unmodified file carries the baseline needed to replay offline edits.
                 data.addRow(new Object[]{ConfigSchema.HOOK_SNAPSHOT, local.toString()});
-                return data;
             }
-            if (local.optBoolean("bootstrapDefaults")) data.addRow(new Object[]{"bootstrapDefaults", "1"});
-            data.addRow(new Object[]{"init", "1"});
-            data.addRow(new Object[]{"revision", Long.toString(snapshot.revision)});
-            for (String key : ConfigSchema.OPTIONS)
-                data.addRow(new Object[]{key, snapshot.options.get(key) ? "1" : "0"});
-            for (String name : snapshot.allowList) data.addRow(new Object[]{"allowList", name});
         } catch (Exception error) { android.util.Log.w("fcmfix", "Config file unavailable", error); }
         return data;
     }
     @Override public Bundle call(String method, String arg, Bundle extras) {
+        if (PushEvent.RECORD.equals(method)) {
+            if (Binder.getCallingUid() != Process.SYSTEM_UID) throw new SecurityException("Invalid statistics reporter");
+            long identity = Binder.clearCallingIdentity();
+            try {
+                if (extras != null) {
+                    PushEventStore.get(getContext()).write(extras.getParcelableArrayList("events", Bundle.class));
+                }
+                return Bundle.EMPTY;
+            } finally {
+                Binder.restoreCallingIdentity(identity);
+            }
+        }
         if ("newAppInstalled".equals(method)) {
             return io.github.zopulus.ffc.util.NewAppInstallStore.handle(getContext(), arg, extras);
         }

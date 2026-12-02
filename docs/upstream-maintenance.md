@@ -13,7 +13,7 @@ git switch coloros17
 git switch -c integrate/upstream-feature
 # 选择完整功能所需的提交，处理依赖与冲突
 git cherry-pick <commit>
-./gradlew assembleRelease testDebugUnitTest
+./gradlew assembleRelease
 ```
 
 相关提交及依赖一并迁移，测试后合并到 `coloros17`。

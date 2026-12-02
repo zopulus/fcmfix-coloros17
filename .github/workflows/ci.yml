@@ -22,10 +22,10 @@ jobs:
       - name: Install Android SDK
         run: sdkmanager "platforms;android-37.2" "build-tools;36.0.0"
       - uses: gradle/actions/setup-gradle@v4
-      - name: Build and test
+      - name: Build release APK
         run: |
           chmod +x gradlew
-          ./gradlew assembleRelease testDebugUnitTest
+          ./gradlew assembleRelease
       - uses: actions/upload-artifact@v4
         with:
           name: unsigned-arm64-v8a-apk

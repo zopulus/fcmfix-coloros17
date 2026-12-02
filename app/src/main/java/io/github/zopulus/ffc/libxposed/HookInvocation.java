@@ -3,15 +3,9 @@ package io.github.zopulus.ffc.libxposed;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
-/** Shared production/test dispatcher. Hook failures must not replace framework failures. */
+/** Hook failures must not replace framework failures. */
 final class HookInvocation {
     interface Original { Object call(Object[] args) throws Throwable; }
-
-    static Object invoke(XC_MethodHook.MethodHookParam param, XC_MethodHook callback,
-                         Original original, Consumer<Throwable> log) throws Throwable {
-        Object[] snapshot = param.args.length == 0 ? param.args : param.args.clone();
-        return invoke(param, callback, original, () -> snapshot, log);
-    }
 
     static Object invoke(XC_MethodHook.MethodHookParam param, XC_MethodHook callback,
                          Original original, Supplier<Object[]> restoreArgs,
