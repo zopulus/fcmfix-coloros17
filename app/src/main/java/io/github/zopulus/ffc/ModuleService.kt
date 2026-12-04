@@ -1,28 +1,37 @@
 package io.github.zopulus.ffc
 
 import android.content.Context
-import android.content.Intent
 import android.util.Log
-import io.github.zopulus.ffc.util.ConfigCodec
-import io.github.zopulus.ffc.util.ConfigFile
-import io.github.zopulus.ffc.util.ConfigPersistence
-import io.github.zopulus.ffc.util.ConfigSaveQueue
-import io.github.zopulus.ffc.util.ConfigSchema
 import io.github.zopulus.ffc.util.ConfigSnapshot
 import io.github.libxposed.service.XposedService
 import io.github.libxposed.service.XposedServiceHelper
 import kotlinx.coroutines.flow.MutableStateFlow
-import org.json.JSONObject
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.ConcurrentHashMap
 
 internal object ModuleService : XposedServiceHelper.OnServiceListener {
     // Published by the configuration writer and consulted by provider requests.
     @Volatile
     var remoteOnlyEdit: ConfigSnapshot? = null
     val connection = MutableStateFlow<XposedService?>(null)
+    val failedHooks = MutableStateFlow<List<String>>(emptyList())
+    private val failedHooksByProcess = ConcurrentHashMap<String, List<String>>()
     private var appContext: Context? = null
     private var listenerRegistered = false
-    private val syncQueued = AtomicBoolean()
+
+    @JvmStatic
+    fun reportHookHealth(processName: String?, failures: List<String>?) {
+        val scope = processName?.takeIf { it.isNotBlank() } ?: return
+        val prefix = if (scope == "android") "system" else scope.substringAfterLast('.')
+        val tagged = failures.orEmpty().filter { it.isNotBlank() }.map { "[$prefix] $it" }
+        if (tagged.isEmpty()) {
+            failedHooksByProcess.remove(scope)
+        } else {
+            failedHooksByProcess[scope] = tagged
+        }
+        failedHooks.value = failedHooksByProcess.entries
+            .sortedBy { it.key }
+            .flatMap { it.value }
+    }
 
     @Synchronized fun bindXposedService(context: Context) {
         appContext = context.applicationContext
@@ -36,40 +45,13 @@ internal object ModuleService : XposedServiceHelper.OnServiceListener {
     }
 
     fun scheduleBackgroundSync() {
-        val context = appContext ?: return
-        if (connection.value == null || !syncQueued.compareAndSet(false, true)) return
-        ConfigSaveQueue.submit {
-            syncQueued.set(false)
-            val service = connection.value ?: return@submit
-            try {
-                val localStore = object : ConfigPersistence.Store {
-                    override fun read(): JSONObject = ConfigFile.read(context)
-                    override fun write(json: JSONObject) { ConfigFile.write(context, json) }
-                }
-                val remoteStore = RemoteConfigStore(service)
-                val memory = remoteOnlyEdit?.let(ConfigCodec::toJson)
-                ConfigPersistence.synchronize(localStore, remoteStore, memory, System.currentTimeMillis())
-                if (remoteStore.changed) {
-                    context.sendBroadcast(
-                        Intent(ConfigSchema.ACTION_UPDATE_CONFIG)
-                            .addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY)
-                    )
-                }
-            } catch (error: Throwable) {
-                Log.w("fcmfix", "Background configuration sync unavailable", error)
-            }
-        }
+        appContext?.let { MainActivity.synchronizeConfig(it) }
     }
 
     override fun onServiceBind(service: XposedService) {
         if (connection.value === service) return
         connection.value = service
-        scheduleBackgroundSync()
-        appContext?.sendBroadcast(
-            Intent(ConfigSchema.ACTION_UPDATE_CONFIG)
-                .addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY)
-                .putExtra(ConfigSchema.EXTRA_SERVICE_CONNECTED, true)
-        )
+        appContext?.let { MainActivity.synchronizeConfig(it, notifyServiceConnected = true) }
     }
 
     override fun onServiceDied(service: XposedService) {

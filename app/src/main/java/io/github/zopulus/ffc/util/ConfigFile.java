@@ -10,8 +10,11 @@ import org.json.JSONObject;
 /** Provider and activity share this lock; readers never restore a backup during a write. */
 public final class ConfigFile {
     private ConfigFile() {}
+    public static synchronized String readRaw(Context context) throws Exception {
+        return new String(file(context).readFully(), StandardCharsets.UTF_8);
+    }
     public static synchronized JSONObject read(Context context) throws Exception {
-        return new JSONObject(new String(file(context).readFully(), StandardCharsets.UTF_8));
+        return new JSONObject(readRaw(context));
     }
     /** Bootstrap only a missing file; preserve existing data and AtomicFile backups. */
     public static synchronized boolean initializeIfMissing(Context context, JSONObject defaults) throws Exception {

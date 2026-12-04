@@ -1,8 +1,5 @@
 package io.github.zopulus.ffc.ui
 
-import android.os.Build
-import android.system.Os
-import android.system.OsConstants
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListScope
@@ -19,14 +16,21 @@ import io.github.suqi8.coui.kmp.basic.*
 import io.github.suqi8.coui.kmp.icon.COUIIcons
 import io.github.suqi8.coui.kmp.icon.extended.Home
 import io.github.suqi8.coui.kmp.icon.extended.ListView
+import io.github.suqi8.coui.kmp.icon.extended.More
 import io.github.suqi8.coui.kmp.icon.extended.Settings
 import io.github.suqi8.coui.kmp.icon.extended.Info
 import io.github.suqi8.coui.kmp.blur.layerBackdrop
 import io.github.suqi8.coui.kmp.effect.LocalMaterialBackdrop
+import io.github.suqi8.coui.kmp.layout.DialogButtonBar
+import io.github.suqi8.coui.kmp.layout.DialogButtonBarAction
+import io.github.suqi8.coui.kmp.layout.DialogDefaults
+import io.github.suqi8.coui.kmp.menu.OverlayIconDropdownMenu
+import io.github.suqi8.coui.kmp.overlay.OverlayDialog
 import io.github.suqi8.coui.kmp.preference.ArrowPreference
 import io.github.suqi8.coui.kmp.theme.COUITheme
 import io.github.suqi8.coui.kmp.theme.ColorSchemeMode
 import io.github.suqi8.coui.kmp.theme.ThemeController
+import androidx.compose.ui.graphics.Color
 import io.github.zopulus.ffc.FcmfixConfig
 import io.github.zopulus.ffc.FcmfixUiState
 import io.github.zopulus.ffc.InstalledApp
@@ -50,8 +54,14 @@ internal fun FcmfixInterface(
     onOpenDiagnostics: () -> Unit,
     onOpenProject: () -> Unit,
     onReloadApps: () -> Unit,
+    onReconnectFcm: () -> Unit,
+    onClearStatistics: () -> Unit,
 ) {
     val statisticsSelection = rememberSaveable { mutableStateOf<Long?>(null) }
+    val clearStatsAndReset: () -> Unit = {
+        statisticsSelection.value = null
+        onClearStatistics()
+    }
     Box(
         Modifier.fillMaxSize().resetStatisticsOnBlankTap(
             initialTab == MainTab.STATISTICS && statisticsSelection.value != null,
@@ -76,6 +86,8 @@ internal fun FcmfixInterface(
                     onOpenDiagnostics = onOpenDiagnostics,
                     onOpenProject = onOpenProject,
                     onReloadApps = onReloadApps,
+                    onReconnectFcm = onReconnectFcm,
+                    onClearStatistics = clearStatsAndReset,
                 )
             }
             InterfaceStyle.COUI -> COUITheme(controller = remember { ThemeController(ColorSchemeMode.System) }) {
@@ -95,6 +107,8 @@ internal fun FcmfixInterface(
                     onOpenDiagnostics = onOpenDiagnostics,
                     onOpenProject = onOpenProject,
                     onReloadApps = onReloadApps,
+                    onReconnectFcm = onReconnectFcm,
+                    onClearStatistics = clearStatsAndReset,
                 )
             }
         }
@@ -118,11 +132,15 @@ private fun CouiFcmfixApp(
     onOpenDiagnostics: () -> Unit,
     onOpenProject: () -> Unit,
     onReloadApps: () -> Unit,
+    onReconnectFcm: () -> Unit,
+    onClearStatistics: () -> Unit,
 ) {
     CouiTabs(
         initialTab = initialTab,
         onTabChange = onTabChange,
         home = { padding, openTab ->
+            var showHookDetails by remember { mutableStateOf(false) }
+            var retainedFailures by remember { mutableStateOf<List<String>>(emptyList()) }
             CouiPageScaffold(
                 title = "Fcmfix",
                 subtitle = stringResource(R.string.home_subtitle),
@@ -133,18 +151,82 @@ private fun CouiFcmfixApp(
                         state, apps, statistics, versionName,
                         { openTab(MainTab.APPS) }, { openTab(MainTab.STATISTICS) },
                         onOpenDiagnostics, onOpenProject,
+                        onShowHookDetails = {
+                            retainedFailures = state.failedHooks
+                            showHookDetails = true
+                        },
                     )
+                }
+                if (retainedFailures.isNotEmpty()) {
+                    val backdrop = dialogBackdrop()
+                    OverlayDialog(
+                        show = showHookDetails,
+                        title = stringResource(R.string.home_hook_dialog_title),
+                        summary = retainedFailures.joinToString("\n"),
+                        onDismissRequest = { showHookDetails = false },
+                        onDismissFinished = { retainedFailures = emptyList() },
+                        backgroundModifier = backdrop ?: Modifier,
+                        backgroundColor = if (backdrop == null) DialogDefaults.backgroundColor() else Color.Transparent,
+                        materialStroke = backdrop != null,
+                    ) {
+                        DialogButtonBar(
+                            negative = null,
+                            positive = DialogButtonBarAction(stringResource(R.string.action_close)) {
+                                showHookDetails = false
+                            },
+                        )
+                    }
                 }
             }
         },
         statistics = { padding ->
+            var showClearDialog by remember { mutableStateOf(false) }
+            var keepClearDialogMounted by remember { mutableStateOf(false) }
             CouiPageScaffold(
                 title = stringResource(MainTab.STATISTICS.title),
                 scrollBehavior = COUIScrollBehavior(),
+                actions = {
+                    CouiStatisticsActions(
+                        hasEvents = statistics.events.isNotEmpty(),
+                        onRequestClear = {
+                            keepClearDialogMounted = true
+                            showClearDialog = true
+                        },
+                    )
+                },
             ) { pagePadding, behavior ->
                 val listState = rememberLazyListState()
-                StatisticsPage(statistics, apps, style, statisticsSelection) { content ->
+                StatisticsPage(
+                    snapshot = statistics,
+                    apps = apps,
+                    style = style,
+                    connectionSelection = statisticsSelection,
+                    onReconnect = onReconnectFcm,
+                ) { content ->
                     CouiPageList(listState, pagePadding.withBottomBar(padding), behavior, content = content)
+                }
+                if (keepClearDialogMounted) {
+                    val backdrop = dialogBackdrop()
+                    OverlayDialog(
+                        show = showClearDialog,
+                        title = stringResource(R.string.stats_clear_confirm),
+                        summary = stringResource(R.string.stats_clear_confirm_hint),
+                        onDismissRequest = { showClearDialog = false },
+                        onDismissFinished = { keepClearDialogMounted = false },
+                        backgroundModifier = backdrop ?: Modifier,
+                        backgroundColor = if (backdrop == null) DialogDefaults.backgroundColor() else Color.Transparent,
+                        materialStroke = backdrop != null,
+                    ) {
+                        DialogButtonBar(
+                            negative = DialogButtonBarAction(stringResource(R.string.action_cancel)) {
+                                showClearDialog = false
+                            },
+                            positive = DialogButtonBarAction(stringResource(R.string.action_clear)) {
+                                showClearDialog = false
+                                onClearStatistics()
+                            },
+                        )
+                    }
                 }
             }
         },
@@ -173,9 +255,7 @@ private fun CouiTabs(
     apps: @Composable (CouiAppsSearch, Int, PaddingValues) -> Unit,
     settings: @Composable (PaddingValues) -> Unit,
 ) {
-    val pager = key(MainTab.entries.size) {
-        rememberPagerState(initialPage = initialTab.ordinal, pageCount = { MainTab.entries.size })
-    }
+    val pager = rememberPagerState(initialPage = initialTab.ordinal, pageCount = { MainTab.entries.size })
     val scope = rememberCoroutineScope()
     val search = rememberCouiAppsSearch()
     val searchInProgress by remember(search) {
@@ -230,6 +310,27 @@ private fun CouiTabs(
     }
 }
 
+@Composable
+private fun CouiStatisticsActions(
+    hasEvents: Boolean,
+    onRequestClear: () -> Unit,
+) {
+    OverlayIconDropdownMenu(
+        entries = listOf(
+            DropdownEntry(listOf(
+                DropdownItem(
+                    text = stringResource(R.string.stats_clear),
+                    enabled = hasEvents,
+                    onClick = onRequestClear,
+                ),
+            )),
+        ),
+        collapseOnSelection = true,
+    ) {
+        Icon(COUIIcons.More, contentDescription = stringResource(R.string.stats_options))
+    }
+}
+
 private fun LazyListScope.couiHomeItems(
     state: FcmfixUiState,
     apps: List<InstalledApp>,
@@ -239,6 +340,7 @@ private fun LazyListScope.couiHomeItems(
     openStatistics: () -> Unit,
     openDiagnostics: () -> Unit,
     openProject: () -> Unit,
+    onShowHookDetails: () -> Unit,
 ) {
     item(key = "status") {
         val colors = COUITheme.colorScheme
@@ -265,31 +367,28 @@ private fun LazyListScope.couiHomeItems(
             )
         }
     }
+    if (state.xposedConnected && state.failedHooks.isNotEmpty()) {
+        item(key = "hook_health") {
+            TopTips(
+                text = stringResource(R.string.home_hook_degraded, state.failedHooks.size),
+                actionText = stringResource(R.string.home_hook_details),
+                onAction = onShowHookDetails,
+                modifier = Modifier.couiCardSpacing(),
+            )
+        }
+    }
     item(key = "system") {
-        val unknown = stringResource(R.string.home_unknown)
-        val manufacturer = Build.MANUFACTURER.orEmpty().trim()
-        val model = Build.MODEL.orEmpty().trim()
-        val device = if (model.startsWith(manufacturer, ignoreCase = true)) model
-            else listOf(manufacturer, model).filter(String::isNotBlank).joinToString(" ")
-        val abi = Build.SUPPORTED_ABIS.firstOrNull() ?: unknown
-        val pageSize = remember { runCatching { Os.sysconf(OsConstants._SC_PAGESIZE) }.getOrNull() }
+        val sys = rememberSystemSummary()
         Card(Modifier.couiCardSpacing()) {
             CardListGroup {
-                item {
-                    BasicComponent(title = stringResource(R.string.home_system), summary =
-                        stringResource(R.string.home_android_version, Build.VERSION.RELEASE, Build.VERSION.SDK_INT))
-                }
-                item { BasicComponent(title = stringResource(R.string.home_device), summary = device.ifBlank { unknown }) }
-                item {
-                    BasicComponent(title = stringResource(R.string.home_architecture), summary =
-                        if (pageSize != null && pageSize > 0) stringResource(R.string.home_abi_page_size, abi, pageSize / 1024)
-                        else abi)
-                }
+                item { BasicComponent(title = stringResource(R.string.home_system), summary = sys.systemVersion) }
+                item { BasicComponent(title = stringResource(R.string.home_device), summary = sys.device) }
+                item { BasicComponent(title = stringResource(R.string.home_architecture), summary = sys.architecture) }
             }
         }
     }
     item(key = "overview") {
-        val allowed = apps.count { it.packageName in state.config.allowedPackages }
+        val allowed = rememberAllowedCount(apps, state.config.allowedPackages)
         Card(Modifier.couiCardSpacing()) {
             CardListGroup {
                 item {

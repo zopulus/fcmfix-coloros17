@@ -2,7 +2,6 @@ package io.github.zopulus.ffc.xposed;
 
 import android.content.Intent;
 import android.content.pm.PackageManager;
-import io.github.zopulus.ffc.libxposed.XC_MethodHook;
 import io.github.zopulus.ffc.libxposed.XposedBridge;
 import io.github.zopulus.ffc.libxposed.XposedHelpers;
 import java.lang.reflect.Method;
@@ -44,20 +43,19 @@ public final class OplusGoogleNetworkFix extends XposedModule {
                         || types[0] != android.os.Bundle.class || !isBooleanType(method.getReturnType())) {
                     continue;
                 }
-                XposedBridge.hookMethod(method, new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam param) {
-                        if (!(param.args[0] instanceof android.os.Bundle)) return;
-                        android.os.Bundle bundle = (android.os.Bundle) param.args[0];
-                        if (!io.github.zopulus.ffc.util.GoogleProtection.skipDeepSleepForceStop(
-                                bundle.getString("pkgName"), bundle.getString("reason"), bundle.getInt("strategy", -1),
-                                bundle.getString("action"), bundle.getString("subAction"), bundle.getString("policy"),
-                                bundle.getString("caller_package"))) {
-                            return;
-                        }
-                        param.setResult(Boolean.FALSE);
-                        printLog("Oplus deep-sleep GMS force-stop skipped", true);
+                XposedBridge.hookBefore(method, chain -> {
+                    if (!(chain.getArg(0) instanceof android.os.Bundle bundle)
+                            || !GOOGLE_GMS_PACKAGE.equals(bundle.getString("pkgName"))
+                            || bundle.getInt("strategy", -1) != 2
+                            || !"DeepSleepLogicDisNetRestore".equals(bundle.getString("reason"))
+                            || !"SCENE_COMMON_REQUEST".equals(bundle.getString("action"))
+                            || !"CommonExternalClean".equals(bundle.getString("subAction"))
+                            || !"clean".equals(bundle.getString("policy"))
+                            || !"com.oplus.battery".equals(bundle.getString("caller_package"))) {
+                        return XposedBridge.PROCEED;
                     }
+                    printLog("Oplus deep-sleep GMS force-stop skipped", true);
+                    return Boolean.FALSE;
                 });
                 hooks++;
                 printLog("Oplus deep-sleep GMS force-stop hook active: " + describeMethod(method));
@@ -103,18 +101,24 @@ public final class OplusGoogleNetworkFix extends XposedModule {
                     || types[0] != int.class || types[1] != int.class || types[2] != int.class) {
                 continue;
             }
-            XposedBridge.hookMethod(method, new XC_MethodHook() {
-                @Override
-                protected void beforeHookedMethod(MethodHookParam param) {
-                    int uid = (Integer) param.args[1];
-                    if ((Integer) param.args[2] != FIREWALL_RULE_REJECT
-                            || !OplusBatteryNetworkFix.batteryIgnoresGmsUserSet()
-                            || !ColorOs17Compat.isGoogleNetworkUid(context, uid)) return;
-                    // Replace a rejection with allow so an earlier kernel rule is cleared too.
-                    param.args[2] = 1;
-                    printLog("Oplus Google network reject replaced with allow: uid=" + uid
-                            + ", type=" + param.args[0], true);
+            XposedBridge.intercept(method, chain -> {
+                Object[] rewritten = null;
+                try {
+                    if ((Integer) chain.getArg(2) == FIREWALL_RULE_REJECT) {
+                        int uid = (Integer) chain.getArg(1);
+                        if (OplusBatteryNetworkFix.batteryIgnoresGmsUserSet()
+                                && ColorOs17Compat.isGoogleNetworkUid(context, uid)) {
+                            Object type = chain.getArg(0);
+                            // Replace a rejection with allow so an earlier kernel rule is cleared too.
+                            rewritten = new Object[]{type, uid, 1};
+                            printLog("Oplus Google network reject replaced with allow: uid=" + uid
+                                    + ", type=" + type, true);
+                        }
+                    }
+                } catch (Throwable error) {
+                    logOnce("Google network firewall hook failed: " + error);
                 }
+                return rewritten != null ? chain.proceed(rewritten) : chain.proceed();
             });
             hooks++;
             printLog("Oplus Google network firewall hook active: " + describeMethod(method));
@@ -138,18 +142,19 @@ public final class OplusGoogleNetworkFix extends XposedModule {
                     || !java.util.List.class.isAssignableFrom(types[0]) || types[1] != int.class) {
                 continue;
             }
-            XposedBridge.hookMethod(method, new XC_MethodHook() {
-                @Override
-                protected void afterHookedMethod(MethodHookParam param) {
-                    if (param.hasThrowable() || !(param.getResult() instanceof Integer)
-                            || (Integer) param.getResult() != 0 || context == null) {
-                        return;
+            XposedBridge.intercept(method, chain -> {
+                Object result = chain.proceed();
+                if (result instanceof Integer code && code == 0 && context != null) {
+                    try {
+                        // Give netd a moment to drop the whitelist chain before GMS reconnects.
+                        android.os.Handler handler = reconnectHandler();
+                        handler.removeCallbacks(RECONNECT);
+                        if ((Integer) chain.getArg(1) == 1) handler.postDelayed(RECONNECT, 3000);
+                    } catch (Throwable error) {
+                        logOnce("Night network restore hook failed: " + error);
                     }
-                    // Give netd a moment to drop the whitelist chain before GMS reconnects.
-                    android.os.Handler handler = reconnectHandler();
-                    handler.removeCallbacks(RECONNECT);
-                    if ((Integer) param.args[1] == 1) handler.postDelayed(RECONNECT, 3000);
                 }
+                return result;
             });
             hooks++;
             printLog("Oplus night network restore hook active: " + describeMethod(method));
@@ -162,6 +167,28 @@ public final class OplusGoogleNetworkFix extends XposedModule {
      * Runs in system_server: lint reads the module manifest, so the host permission is
      * checked at runtime here instead of being requested by the module APK.
      */
+    @android.annotation.SuppressLint("MissingPermission")
+    static void triggerGmsReconnectOrHeartbeat() {
+        try {
+            if (context == null) return;
+            if (context.checkSelfPermission("android.permission.INTERACT_ACROSS_USERS")
+                    != PackageManager.PERMISSION_GRANTED) {
+                return;
+            }
+            android.os.UserHandle user = android.os.Process.myUserHandle();
+            for (String action : new String[]{
+                    "com.google.android.intent.action.GCM_RECONNECT",
+                    "com.google.android.gms.gcm.ACTION_HEARTBEAT_NOW"
+            }) {
+                Intent intent = new Intent(action).setPackage(GOOGLE_GMS_PACKAGE);
+                context.sendBroadcastAsUser(intent, user);
+            }
+            printLog("Manual FCM reconnect/heartbeat requested", true);
+        } catch (Throwable e) {
+            printLog("Manual FCM reconnect/heartbeat failed: " + e);
+        }
+    }
+
     @android.annotation.SuppressLint("MissingPermission")
     private static void requestGmsReconnect() {
         try {

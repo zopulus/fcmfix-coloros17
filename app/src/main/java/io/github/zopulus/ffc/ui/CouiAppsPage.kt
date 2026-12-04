@@ -71,6 +71,7 @@ internal fun CouiAppsScreen(
     var filter by rememberSaveable { mutableStateOf(AppFilter.ALL) }
     val listState = rememberLazyListState()
     val session = remember(visit) { AppListSession() }
+    val enabledCount = rememberAllowedCount(apps, state.config.allowedPackages)
     val editApps: (FcmfixConfig) -> Unit = {
         session.onUserEdit()
         onConfigChange(it)
@@ -91,12 +92,12 @@ internal fun CouiAppsScreen(
         },
         actions = {
             if (!search.expanded) {
-                CouiAppListActions(state, apps, filter, { filter = it }, editApps)
+                CouiAppListActions(state, apps, enabledCount, filter, { filter = it }, editApps)
             }
         },
     ) { padding, behavior ->
         CouiAppsPage(
-            state, apps, session, filter, search.query, search.motion, listState, padding,
+            state, apps, enabledCount, session, filter, search.query, search.motion, listState, padding,
             behavior, editApps, onReload, bottomBarPadding,
         )
     }
@@ -106,14 +107,13 @@ internal fun CouiAppsScreen(
 private fun CouiAppListActions(
     state: FcmfixUiState,
     apps: List<InstalledApp>,
+    enabledCount: Int,
     filter: AppFilter,
     onFilterChange: (AppFilter) -> Unit,
     onConfigChange: (FcmfixConfig) -> Unit,
-    modifier: Modifier = Modifier,
 ) {
-    val allAllowed = apps.isNotEmpty() && apps.all { it.packageName in state.config.allowedPackages }
+    val allAllowed = apps.isNotEmpty() && enabledCount == apps.size
     OverlayIconDropdownMenu(
-        modifier = modifier,
         entries = listOf(
             DropdownEntry(AppFilter.entries.map { option ->
                 DropdownItem(
@@ -141,6 +141,7 @@ private fun CouiAppListActions(
 private fun CouiAppsPage(
     state: FcmfixUiState,
     apps: List<InstalledApp>,
+    enabledCount: Int,
     session: AppListSession,
     selectedFilter: AppFilter,
     query: String,
@@ -164,9 +165,8 @@ private fun CouiAppsPage(
             ),
         ) {
             item(key = "app_count") {
-                val enabled = apps.count { it.packageName in state.config.allowedPackages }
                 val countLabel = if (state.appsLoading) R.string.apps_count_refresh else R.string.apps_count
-                PreferenceCategory(title = stringResource(countLabel, enabled, apps.size))
+                PreferenceCategory(title = stringResource(countLabel, enabledCount, apps.size))
             }
             if (state.appsLoadFailed && apps.isNotEmpty()) {
                 item(key = "retry") {

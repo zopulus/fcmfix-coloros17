@@ -32,11 +32,11 @@ public final class NewAppInstallStore {
                 int expectedUid = extras.getInt("uid", -1);
                 if (expectedUid >= 0 && appInfo.uid != expectedUid) return false;
 
-                JSONObject baseline = new JSONObject(json.toString());
-                if (!NewAppAutoAllow.add(json, target, true, true, eventId)) return false;
+                JSONObject baseline = json.has("pendingRemoteBase") ? null : new JSONObject(json.toString());
+                if (!NewAppAutoAllow.add(json, target, eventId)) return false;
                 json.put("revision", ConfigEdits.nextRevision(json.optLong("revision", 0), System.currentTimeMillis()));
                 json.remove("bootstrapDefaults");
-                ConfigPersistence.recordOfflineBase(json, baseline);
+                if (baseline != null) ConfigPersistence.recordOfflineBase(json, baseline);
                 ConfigFile.write(context, json);
                 return true;
             }, () -> {

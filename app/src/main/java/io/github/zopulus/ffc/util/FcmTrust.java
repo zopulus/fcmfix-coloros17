@@ -31,6 +31,10 @@ public final class FcmTrust {
                 || "com.google.firebase.INSTANCE_ID_EVENT".equals(action);
     }
 
+    public static boolean isServiceAction(String action) {
+        return TASK_READY.equals(action) || isAction(action);
+    }
+
     public static boolean isDeliveryBroadcast(String action) {
         return RECEIVE.equals(action);
     }

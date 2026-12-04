@@ -7,6 +7,7 @@ import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.net.Uri;
+import android.os.Binder;
 import android.os.Bundle;
 import android.os.Process;
 import android.os.SystemClock;
@@ -20,7 +21,49 @@ public class IceboxUtils extends BroadcastReceiver {
             new java.util.concurrent.ThreadPoolExecutor(2, 2, 30,
                     java.util.concurrent.TimeUnit.SECONDS,
                     new java.util.concurrent.ArrayBlockingQueue<>(2),
+                    r -> {
+                        Thread thread = new Thread(r, "fcmfix-icebox");
+                        thread.setDaemon(true);
+                        return thread;
+                    },
                     new java.util.concurrent.ThreadPoolExecutor.AbortPolicy());
+
+    static {
+        ACTIVATOR.allowCoreThreadTimeOut(true);
+    }
+
+    /**
+     * Unfreeze an allowlisted disabled package before FCM dispatch: prefer Ice Box SDK when
+     * installed so Ice Box tracks auto-refreeze; fall back to system PackageManager enable so
+     * StopApp (小黑屋), Hail (雹), Scene, and {@code pm disable-user} work seamlessly too.
+     */
+    public static boolean activateFrozenApp(Context context, String target, long minimumRevision) {
+        long start = SystemClock.elapsedRealtime();
+        long deadline = start + 1500;
+        if (isIceBoxInstalled(context) && activateBeforeDelivery(context, target, minimumRevision)) {
+            return true;
+        }
+        long remaining = deadline - SystemClock.elapsedRealtime();
+        if (remaining <= 0 || appState(context, target) != AppState.DISABLED) {
+            return appState(context, target) == AppState.ENABLED;
+        }
+        return ActivationGate.await(ACTIVATOR, () -> {
+            if (SystemClock.elapsedRealtime() >= deadline) return false;
+            long token = Binder.clearCallingIdentity();
+            try {
+                context.getPackageManager().setApplicationEnabledSetting(
+                        target,
+                        PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                        PackageManager.DONT_KILL_APP);
+                return appState(context, target) == AppState.ENABLED;
+            } catch (Throwable error) {
+                Log.w(TAG, "System unfreeze failed for " + target, error);
+                return false;
+            } finally {
+                Binder.restoreCallingIdentity(token);
+            }
+        }, remaining);
+    }
 
     /** System entry waits briefly while the module provider uses its own Ice Box grant. */
     public static boolean activateBeforeDelivery(Context context, String target, long minimumRevision) {
@@ -44,6 +87,33 @@ public class IceboxUtils extends BroadcastReceiver {
     private static final Uri NO_PERMISSION_URI = Uri.parse("content://" + PACKAGE_NAME + ".STATE");
     private static final String TAG = "IceboxUtils";
     private static PendingIntent authorizedPendingIntent = null;
+    private static volatile Boolean cachedIceBoxInstalled = null;
+
+    public static void onPackageChanged(String packageName) {
+        if (packageName == null || PACKAGE_NAME.equals(packageName)) {
+            cachedIceBoxInstalled = null;
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    public static boolean isIceBoxInstalled(Context context) {
+        Boolean cached = cachedIceBoxInstalled;
+        if (cached != null) return cached;
+        if (context == null) return false;
+        try {
+            ApplicationInfo info = context.getPackageManager().getApplicationInfo(
+                    PACKAGE_NAME,
+                    PackageManager.MATCH_UNINSTALLED_PACKAGES | PackageManager.MATCH_DISABLED_COMPONENTS);
+            boolean installed = (info.flags & ApplicationInfo.FLAG_INSTALLED) != 0;
+            cachedIceBoxInstalled = installed;
+            return installed;
+        } catch (PackageManager.NameNotFoundException notFound) {
+            cachedIceBoxInstalled = false;
+            return false;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
 
     public static PendingIntent queryPermission(Context context) {
         if (authorizedPendingIntent == null) {

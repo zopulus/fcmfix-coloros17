@@ -79,6 +79,14 @@ public final class WifiHeartbeatPolicy {
     private int healthyStreak;
     private long minObservedDeadIdleMs = Long.MAX_VALUE;
 
+    public synchronized boolean isEnabled() {
+        return enabled;
+    }
+
+    public synchronized int currentTier() {
+        return enabled && activeWifiHandle != 0L ? tier : TIER_NONE;
+    }
+
     public synchronized void setEnabled(boolean enabled, long nowElapsed) {
         if (this.enabled == enabled) return;
         this.enabled = enabled;

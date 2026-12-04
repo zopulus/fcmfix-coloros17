@@ -1,5 +1,8 @@
 package io.github.zopulus.ffc.ui
 
+import android.os.Build
+import android.system.Os
+import android.system.OsConstants
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
 import androidx.compose.runtime.Composable
@@ -38,7 +41,6 @@ internal data class SettingEntry(
     val summary: Int,
     val checked: Boolean,
     val onCheckedChange: (Boolean) -> Unit,
-    val enabled: Boolean = true
 )
 
 internal enum class SettingConfirmation(
@@ -101,6 +103,44 @@ internal fun settingsGroups(
 )
 
 @Composable
+internal fun rememberAllowedCount(apps: List<InstalledApp>, allowed: Set<String>): Int =
+    remember(apps, allowed) { apps.count { it.packageName in allowed } }
+
+internal data class SystemSummary(
+    val systemVersion: String,
+    val device: String,
+    val architecture: String,
+)
+
+private val cachedDeviceName: String by lazy {
+    val manufacturer = Build.MANUFACTURER.orEmpty().trim()
+    val model = Build.MODEL.orEmpty().trim()
+    if (model.startsWith(manufacturer, ignoreCase = true)) model
+    else listOf(manufacturer, model).filter(String::isNotBlank).joinToString(" ")
+}
+
+private val cachedPageSizeKb: Long? by lazy {
+    runCatching { Os.sysconf(OsConstants._SC_PAGESIZE) }.getOrNull()?.takeIf { it > 0 }?.div(1024)
+}
+
+@Composable
+internal fun rememberSystemSummary(): SystemSummary {
+    val unknown = stringResource(R.string.home_unknown)
+    val abi = Build.SUPPORTED_ABIS.firstOrNull() ?: unknown
+    val pageSizeKb = cachedPageSizeKb
+    val architecture = if (pageSizeKb != null) {
+        stringResource(R.string.home_abi_page_size, abi, pageSizeKb)
+    } else {
+        abi
+    }
+    return SystemSummary(
+        systemVersion = stringResource(R.string.home_android_version, Build.VERSION.RELEASE, Build.VERSION.SDK_INT),
+        device = cachedDeviceName.ifBlank { unknown },
+        architecture = architecture,
+    )
+}
+
+@Composable
 internal fun visibleApps(
     apps: List<InstalledApp>,
     session: AppListSession,
@@ -109,7 +149,7 @@ internal fun visibleApps(
 ): List<InstalledApp> {
     val (order, filter) = session.snapshots(allowed, selectedFilter)
     return remember(apps, order, filter, selectedFilter) {
-        order.grouped(apps, InstalledApp::packageName).filter { filter.includes(it.packageName, selectedFilter) }
+        order.groupedAndFiltered(apps, filter, selectedFilter, InstalledApp::packageName)
     }
 }
 

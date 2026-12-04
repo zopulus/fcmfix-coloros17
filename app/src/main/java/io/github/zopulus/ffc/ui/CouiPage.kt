@@ -14,7 +14,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -22,13 +21,10 @@ import io.github.suqi8.coui.kmp.basic.*
 import io.github.suqi8.coui.kmp.blur.TopAppBarGlow
 import io.github.suqi8.coui.kmp.blur.layerBackdrop
 import io.github.suqi8.coui.kmp.effect.LocalPopupMaterialBlur
-import io.github.suqi8.coui.kmp.icon.COUIIcons
-import io.github.suqi8.coui.kmp.icon.extended.Back
 import io.github.suqi8.coui.kmp.interfaces.ExperimentalScrollBarApi
 import io.github.suqi8.coui.kmp.theme.COUITheme
 import io.github.suqi8.coui.kmp.utils.overScrollVertical
 import io.github.suqi8.coui.kmp.utils.scrollEndHaptic
-import io.github.zopulus.ffc.R
 
 // Reserve space at the end of the list while allowing its contents to scroll behind the bar.
 internal fun PaddingValues.withBottomBar(bottomBar: PaddingValues): PaddingValues =
@@ -47,7 +43,6 @@ internal fun CouiPageScaffold(
     searchState: TopAppBarSearchState? = null,
     searchBar: @Composable () -> Unit = {},
     actions: @Composable RowScope.() -> Unit = {},
-    onBack: (() -> Unit)? = null,
     content: @Composable (PaddingValues, ScrollBehavior) -> Unit,
 ) {
     val backdrop = rememberPageBackdrop()
@@ -70,13 +65,6 @@ internal fun CouiPageScaffold(
     val wide = with(LocalDensity.current) {
         size.width.toDp() >= 840.dp || (size.width.toDp() >= 600.dp && size.height < size.width)
     }
-    val navigationIcon: @Composable () -> Unit = {
-        if (onBack != null) {
-            IconButton(onClick = onBack) {
-                Icon(COUIIcons.Back, contentDescription = stringResource(R.string.action_back))
-            }
-        }
-    }
     Scaffold(
         modifier = modifier.fillMaxSize(),
         topBar = {
@@ -87,7 +75,6 @@ internal fun CouiPageScaffold(
                         subtitle = subtitle,
                         color = barColor,
                         glow = glow,
-                        navigationIcon = navigationIcon,
                         actions = actions,
                     )
                 } else {
@@ -102,7 +89,6 @@ internal fun CouiPageScaffold(
                         largeTitleBottomMargin = if (hasSearch) 18.dp else Dp.Unspecified,
                         glow = glow,
                         actions = actions,
-                        navigationIcon = navigationIcon,
                         searchState = searchState,
                         bottomContent = searchBar,
                     )

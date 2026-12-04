@@ -6,7 +6,6 @@ import android.os.SystemClock;
 import android.os.WorkSource;
 import android.util.Pair;
 
-import io.github.zopulus.ffc.libxposed.XC_MethodHook;
 import io.github.zopulus.ffc.libxposed.XposedBridge;
 import io.github.zopulus.ffc.libxposed.XposedHelpers;
 
@@ -71,6 +70,8 @@ public class OplusProxyFix extends XposedModule {
 
     private static volatile Object sOplusProxyWakeLock;
     private static volatile Method sUnfreezeMethod;
+    private static volatile java.util.function.IntFunction<Object[]> sUnfreezeArgFactory;
+    private static volatile boolean sUnfreezeIsStatic;
 
     public OplusProxyFix(ClassLoader classLoader) {
         super(classLoader);
@@ -110,25 +111,23 @@ public class OplusProxyFix extends XposedModule {
                     || !signature(method, "int", "java.lang.String", "android.app.job.JobInfo")) {
                 continue;
             }
-            XposedBridge.hookMethod(method, new XC_MethodHook() {
-                @Override
-                protected void beforeHookedMethod(MethodHookParam param) {
-                    if (!isConfigurationReady()) return;
-                    int uid = (Integer) param.args[0];
-                    String target = getFcmDeliveryPackage(uid);
-                    if (target == null) return;
-                    String requested = (String) param.args[1];
-                    android.app.job.JobInfo job = (android.app.job.JobInfo) param.args[2];
-                    String jobPackage = job == null || job.getService() == null ? null
-                            : job.getService().getPackageName();
-                    if (FcmTrust.allowsJob(target, requested, jobPackage,
-                            isDeliveryTargetAllowed(target), true)
-                            && getTargetUidFromPackageName(target) == uid) {
-                        unfreeze(target, uid);
-                        printLog("Oplus FCM job-restriction bypass: pkg=" + target + ", uid=" + uid, true);
-                        param.setResult(false);
-                    }
+            XposedBridge.hookBefore(method, chain -> {
+                if (!isConfigurationReady()) return XposedBridge.PROCEED;
+                int uid = (Integer) chain.getArg(0);
+                String target = getFcmDeliveryPackage(uid);
+                if (target == null) return XposedBridge.PROCEED;
+                String requested = (String) chain.getArg(1);
+                android.app.job.JobInfo job = (android.app.job.JobInfo) chain.getArg(2);
+                String jobPackage = job == null || job.getService() == null ? null
+                        : job.getService().getPackageName();
+                if (FcmTrust.allowsJob(target, requested, jobPackage,
+                        isDeliveryTargetAllowed(target), true)
+                        && getTargetUidFromPackageName(target) == uid) {
+                    unfreeze(target, uid);
+                    printLog("Oplus FCM job-restriction bypass: pkg=" + target + ", uid=" + uid, true);
+                    return Boolean.FALSE;
                 }
+                return XposedBridge.PROCEED;
             });
             hooks++;
             printLog("Oplus Hans job FCM-window hook active: " + describeMethod(method));
@@ -137,7 +136,7 @@ public class OplusProxyFix extends XposedModule {
     }
 
     private interface TargetResolver {
-        String resolve(Object[] args);
+        String resolve(io.github.libxposed.api.XposedInterface.Chain chain);
     }
 
     /**
@@ -165,34 +164,47 @@ public class OplusProxyFix extends XposedModule {
                 case "shouldPreventBroadcastByMaliciousCheck" -> 2;
                 default -> 0;
             };
+            Class<?> recordClass = method.getParameterTypes()[recordIndex];
             final java.lang.reflect.Field recordIntentField =
-                    XposedHelpers.findFieldIfExists(method.getParameterTypes()[recordIndex], "intent");
-            XposedBridge.hookMethod(method, new XC_MethodHook() {
-                @Override
-                protected void beforeHookedMethod(MethodHookParam param) {
-                    Object record = param.args[recordIndex];
-                    if (record == null) return;
-                    Intent intent;
-                    try {
-                        Object raw = recordIntentField != null
-                                ? recordIntentField.get(record)
-                                : XposedHelpers.getObjectField(record, "intent");
-                        intent = raw instanceof Intent ? (Intent) raw : null;
-                    } catch (Throwable e) {
-                        return;
-                    }
-                    if (intent == null || !FcmTrust.RECEIVE.equals(intent.getAction())) return;
-                    String target;
-                    try {
-                        target = resolver.resolve(param.args);
-                    } catch (Throwable e) {
-                        return;
-                    }
-                    if (trustedDelivery(intent, target, param)) {
-                        printLog("Oplus " + methodName + " bypass: pkg=" + target, true);
-                        param.setResult(allowResult);
-                    }
+                    XposedHelpers.findFieldIfExists(recordClass, "intent");
+            final java.lang.reflect.Field recordCallingUidField =
+                    XposedHelpers.findFieldIfExists(recordClass, "callingUid");
+            XposedBridge.hookBefore(method, chain -> {
+                if (!isBootComplete) return XposedBridge.PROCEED;
+                Object record = chain.getArg(recordIndex);
+                if (record == null) return XposedBridge.PROCEED;
+                Intent intent;
+                try {
+                    Object raw = recordIntentField != null
+                            ? recordIntentField.get(record)
+                            : XposedHelpers.getObjectField(record, "intent");
+                    intent = raw instanceof Intent ? (Intent) raw : null;
+                } catch (Throwable e) {
+                    return XposedBridge.PROCEED;
                 }
+                if (intent == null || !FcmTrust.RECEIVE.equals(intent.getAction())) {
+                    return XposedBridge.PROCEED;
+                }
+                String target;
+                try {
+                    target = resolver.resolve(chain);
+                } catch (Throwable e) {
+                    return XposedBridge.PROCEED;
+                }
+                if (target == null || !target.equals(explicitTarget(intent)) || !targetIsAllow(target)) {
+                    return XposedBridge.PROCEED;
+                }
+                try {
+                    int callingUid = recordCallingUidField != null
+                            ? recordCallingUidField.getInt(record)
+                            : (Integer) XposedHelpers.getObjectField(record, "callingUid");
+                    if (isGmsUid(callingUid)) {
+                        printLog("Oplus " + methodName + " bypass: pkg=" + target, true);
+                        return allowResult;
+                    }
+                } catch (Throwable ignored) {
+                }
+                return XposedBridge.PROCEED;
             });
             hooks++;
             printLog("Oplus broadcast gate hook active: " + describeMethod(method));
@@ -201,15 +213,27 @@ public class OplusProxyFix extends XposedModule {
         return hooks;
     }
 
-    private static String receiverPackage(Object[] args) {
-        for (Object arg : args) {
-            if (arg instanceof android.content.pm.ResolveInfo) {
-                android.content.pm.ResolveInfo info = (android.content.pm.ResolveInfo) arg;
+    private static volatile java.lang.reflect.Field sBroadcastFilterPkgField;
+
+    private static String receiverPackage(io.github.libxposed.api.XposedInterface.Chain chain) {
+        java.util.List<Object> args = chain.getArgs();
+        for (int i = 0, n = args.size(); i < n; i++) {
+            Object arg = args.get(i);
+            if (arg instanceof android.content.pm.ResolveInfo info) {
                 if (info.activityInfo != null) return info.activityInfo.packageName;
             }
             if (arg != null && "com.android.server.am.BroadcastFilter".equals(arg.getClass().getName())) {
-                Object pkg = XposedHelpers.getObjectField(arg, "packageName");
-                return pkg instanceof String ? (String) pkg : null;
+                try {
+                    java.lang.reflect.Field field = sBroadcastFilterPkgField;
+                    if (field == null) {
+                        field = XposedHelpers.findFieldIfExists(arg.getClass(), "packageName");
+                        if (field == null) return null;
+                        sBroadcastFilterPkgField = field;
+                    }
+                    return field.get(arg) instanceof String pkg ? pkg : null;
+                } catch (Throwable ignored) {
+                    return null;
+                }
             }
         }
         return null;
@@ -221,20 +245,20 @@ public class OplusProxyFix extends XposedModule {
      * exact case FCMFix exists for: GMS waking a stopped, user-allowlisted app.
      */
     private void startHookValidStartFromBroadcast() {
-        hookTrustedBroadcastGate(OPLUS_APP_STARTUP_MANAGER, "validStartProcessFromBroadcast", false,
-                args -> (String) args[2]);
+        hookTrustedBroadcastGate(OPLUS_APP_STARTUP_MANAGER, "validStartProcessFromBroadcast", Boolean.FALSE,
+                chain -> (String) chain.getArg(2));
     }
 
     /** Cloud "malicious app" lists can block a whole package's receivers, FCM included. */
     private void startHookMaliciousBroadcast() {
         hookTrustedBroadcastGate(OPLUS_MALICIOUS_RESTRICT_POLICY, "shouldPreventBroadcastByMaliciousCheck",
-                false, OplusProxyFix::receiverPackage);
+                Boolean.FALSE, OplusProxyFix::receiverPackage);
     }
 
     /** Link-start limits count GMS as the launcher when it wakes many apps with FCM. */
     private void startHookLinkStartBroadcast() {
         hookTrustedBroadcastGate(OPLUS_LINK_START_MANAGER, "handleProcessBroadcastStartLocked",
-                false, OplusProxyFix::receiverPackage);
+                Boolean.FALSE, OplusProxyFix::receiverPackage);
     }
 
     /**
@@ -254,39 +278,52 @@ public class OplusProxyFix extends XposedModule {
                     "com.android.server.am.ServiceRecord", "android.content.Intent", "java.lang.String")) {
                 continue;
             }
-            XposedBridge.hookMethod(method, new XC_MethodHook() {
-                @Override
-                protected void beforeHookedMethod(MethodHookParam param) {
-                    if (!isBootComplete || !isConfigurationReady()) return;
-                    Object callerApp = param.args[1];
-                    Object serviceRecord = param.args[2];
-                    Intent intent = (Intent) param.args[3];
-                    String type = (String) param.args[4];
-                    if (callerApp == null || serviceRecord == null || intent == null) return;
-                    try {
-                        Object info = XposedHelpers.getObjectField(serviceRecord, "appInfo");
-                        if (!(info instanceof ApplicationInfo)) return;
-                        ApplicationInfo appInfo = (ApplicationInfo) info;
-                        String target = appInfo.packageName;
-                        if (!targetIsAllow(target) || !target.equals(explicitTarget(intent))) return;
-                        int callerUid = (Integer) XposedHelpers.getObjectField(callerApp, "uid");
-                        Object callerInfo = XposedHelpers.getObjectField(callerApp, "info");
-                        if (!(callerInfo instanceof ApplicationInfo)) return;
-                        String callerPackage = ((ApplicationInfo) callerInfo).packageName;
-                        boolean gms = "com.google.android.gms".equals(callerPackage) && isGmsUid(callerUid);
-                        boolean selfInWindow = target.equals(callerPackage) && callerUid == appInfo.uid
-                                && isInFcmDeliveryWindow(callerUid, target);
-                        boolean gcmBind = "bind".equals(type) && gms;
-                        if (FcmTrust.allowsService(intent.getAction(), gms, selfInWindow, gcmBind)) {
-                            if (gms) beginFcmDeliveryWindow(target);
-                            printLog("Oplus malicious service bypass: pkg=" + target
-                                    + ", action=" + intent.getAction(), true);
-                            param.setResult(false);
-                        }
-                    } catch (Throwable e) {
-                        logOnce("Unsupported malicious service attribution: " + e);
+            Class<?>[] params = method.getParameterTypes();
+            final java.lang.reflect.Field processUidField = XposedHelpers.findFieldIfExists(params[1], "uid");
+            final java.lang.reflect.Field processInfoField = XposedHelpers.findFieldIfExists(params[1], "info");
+            final java.lang.reflect.Field serviceAppInfoField = XposedHelpers.findFieldIfExists(params[2], "appInfo");
+            XposedBridge.hookBefore(method, chain -> {
+                if (!isBootComplete || !isConfigurationReady()) return XposedBridge.PROCEED;
+                if (!(chain.getArg(3) instanceof Intent intent)) return XposedBridge.PROCEED;
+                String action = intent.getAction();
+                if (!FcmTrust.isServiceAction(action)) return XposedBridge.PROCEED;
+                Object callerApp = chain.getArg(1);
+                Object serviceRecord = chain.getArg(2);
+                String type = (String) chain.getArg(4);
+                if (callerApp == null || serviceRecord == null) return XposedBridge.PROCEED;
+                try {
+                    Object info = serviceAppInfoField != null
+                            ? serviceAppInfoField.get(serviceRecord)
+                            : XposedHelpers.getObjectField(serviceRecord, "appInfo");
+                    if (!(info instanceof ApplicationInfo appInfo)) return XposedBridge.PROCEED;
+                    String target = appInfo.packageName;
+                    if (!targetIsAllow(target) || !target.equals(explicitTarget(intent))) {
+                        return XposedBridge.PROCEED;
                     }
+                    int callerUid = processUidField != null
+                            ? processUidField.getInt(callerApp)
+                            : (Integer) XposedHelpers.getObjectField(callerApp, "uid");
+                    Object callerInfo = processInfoField != null
+                            ? processInfoField.get(callerApp)
+                            : XposedHelpers.getObjectField(callerApp, "info");
+                    if (!(callerInfo instanceof ApplicationInfo callerAppInfo)) {
+                        return XposedBridge.PROCEED;
+                    }
+                    String callerPackage = callerAppInfo.packageName;
+                    boolean gms = "com.google.android.gms".equals(callerPackage) && isGmsUid(callerUid);
+                    boolean selfInWindow = target.equals(callerPackage) && callerUid == appInfo.uid
+                            && isInFcmDeliveryWindow(callerUid, target);
+                    boolean gcmBind = "bind".equals(type) && gms;
+                    if (FcmTrust.allowsService(action, gms, selfInWindow, gcmBind)) {
+                        if (gms) beginFcmDeliveryWindow(target);
+                        printLog("Oplus malicious service bypass: pkg=" + target
+                                + ", action=" + action, true);
+                        return Boolean.FALSE;
+                    }
+                } catch (Throwable e) {
+                    logOnce("Unsupported malicious service attribution: " + e);
                 }
+                return XposedBridge.PROCEED;
             });
             hooks++;
             printLog("Oplus malicious service hook active: " + describeMethod(method));
@@ -320,14 +357,9 @@ public class OplusProxyFix extends XposedModule {
                     || types.length != 1 || types[0] != String.class) {
                 continue;
             }
-            XposedBridge.hookMethod(method, new XC_MethodHook() {
-                @Override
-                protected void beforeHookedMethod(MethodHookParam param) {
-                    if (param.args[0] instanceof String && isGoogleCorePackage((String) param.args[0])) {
-                        param.setResult(true);
-                    }
-                }
-            });
+            XposedBridge.hookBefore(method, chain ->
+                    chain.getArg(0) instanceof String pkg && isGoogleCorePackage(pkg)
+                            ? Boolean.TRUE : XposedBridge.PROCEED);
             hooks++;
             printLog("Oplus weak-signal whitelist hook active: " + describeMethod(method));
         }
@@ -343,12 +375,11 @@ public class OplusProxyFix extends XposedModule {
 
     /** Keep updateGmsRestrict's module notifications while preventing a restricted state. */
     private void startHookSetGmsRestricted() {
-        XposedHelpers.findAndHookMethod(OPLUS_BG_SCENE_MANAGER, classLoader,
-                "setGmsRestricted", boolean.class, new XC_MethodHook() {
-                    @Override protected void beforeHookedMethod(MethodHookParam param) {
-                        param.args[0] = false;
-                    }
-                });
+        Method setter = XposedHelpers.findMethodExact(
+                XposedHelpers.findClass(OPLUS_BG_SCENE_MANAGER, classLoader),
+                "setGmsRestricted", boolean.class);
+        final Object[] forcedArgs = new Object[]{Boolean.FALSE};
+        XposedBridge.intercept(setter, chain -> chain.proceed(forcedArgs));
         printLog("Oplus GMS restriction setter hook active");
     }
 
@@ -372,22 +403,20 @@ public class OplusProxyFix extends XposedModule {
 
                 final Object finalNoProxyResult = noProxyResult;
                 final IntentExtractor intentExtractor = resolveIntentExtractor(method);
-                XposedBridge.hookMethod(method, new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam param) {
-                        if (!isBootComplete) return;
-                        Intent intent = intentExtractor.extract(param.args);
-                        if (intent == null || !isFCMAction(intent.getAction())) {
-                            return;
-                        }
-
-                        String target = explicitTarget(intent);
-                        if (trustedDelivery(intent, target, param)) {
-                            printLog("Oplus shouldProxy bypass: pkg=" + target
-                                    + ", action=" + intent.getAction(), true);
-                            param.setResult(finalNoProxyResult);
-                        }
+                XposedBridge.hookBefore(method, chain -> {
+                    if (!isBootComplete) return XposedBridge.PROCEED;
+                    Intent intent = intentExtractor.extract(chain);
+                    if (intent == null || !FcmTrust.isAction(intent.getAction())) {
+                        return XposedBridge.PROCEED;
                     }
+
+                    String target = explicitTarget(intent);
+                    if (trustedDelivery(intent, target, chain)) {
+                        printLog("Oplus shouldProxy bypass: pkg=" + target
+                                + ", action=" + intent.getAction(), true);
+                        return finalNoProxyResult;
+                    }
+                    return XposedBridge.PROCEED;
                 });
                 hookCount++;
                 printLog("Oplus shouldProxy hook active: " + describeMethod(method));
@@ -414,18 +443,16 @@ public class OplusProxyFix extends XposedModule {
                 continue;
             }
             final IntentExtractor intentExtractor = resolveIntentExtractor(method);
-            XposedBridge.hookMethod(method, new XC_MethodHook() {
-                @Override
-                protected void beforeHookedMethod(MethodHookParam param) {
-                    if (!isBootComplete) return;
-                    Intent intent = intentExtractor.extract(param.args);
-                    if (intent == null || !isFCMAction(intent.getAction())) return;
-                    String target = explicitTarget(intent);
-                    if (trustedDelivery(intent, target, param)) {
-                        printLog("Oplus CpnProxy broadcast bypass: pkg=" + target, true);
-                        param.setResult(false);
-                    }
+            XposedBridge.hookBefore(method, chain -> {
+                if (!isBootComplete) return XposedBridge.PROCEED;
+                Intent intent = intentExtractor.extract(chain);
+                if (intent == null || !FcmTrust.isAction(intent.getAction())) return XposedBridge.PROCEED;
+                String target = explicitTarget(intent);
+                if (trustedDelivery(intent, target, chain)) {
+                    printLog("Oplus CpnProxy broadcast bypass: pkg=" + target, true);
+                    return Boolean.FALSE;
                 }
+                return XposedBridge.PROCEED;
             });
             hooks++;
             printLog("Oplus CpnProxy broadcast hook active: " + describeMethod(method));
@@ -445,26 +472,33 @@ public class OplusProxyFix extends XposedModule {
             throw new NoClassDefFoundError("OplusProxyWakeLock");
         }
 
-        sUnfreezeMethod = findBestUnfreezeMethod(wakeLockClass);
-        if (sUnfreezeMethod == null) {
+        Method selected = findBestUnfreezeMethod(wakeLockClass);
+        if (selected == null) {
             throw new NoSuchMethodError(wakeLockClass.getName() + "#unfreezeIfNeed");
         }
-        sUnfreezeMethod.setAccessible(true);
-        printLog("Oplus unfreeze method selected: " + describeMethod(sUnfreezeMethod));
+        selected.setAccessible(true);
+        java.util.function.IntFunction<Object[]> argFactory =
+                buildUnfreezeArgFactory(selected.getParameterTypes());
+        if (argFactory == null) {
+            throw new NoSuchMethodError("Unsupported " + describeMethod(selected));
+        }
+        sUnfreezeArgFactory = argFactory;
+        sUnfreezeIsStatic = Modifier.isStatic(selected.getModifiers());
+        sUnfreezeMethod = selected;
+        printLog("Oplus unfreeze method selected: " + describeMethod(selected));
 
-        if (Modifier.isStatic(sUnfreezeMethod.getModifiers())) {
+        if (sUnfreezeIsStatic) {
             return;
         }
 
         int constructorHooks = 0;
         for (Constructor<?> constructor : wakeLockClass.getDeclaredConstructors()) {
             constructor.setAccessible(true);
-            XposedBridge.hookMethod(constructor, new XC_MethodHook() {
-                @Override
-                protected void afterHookedMethod(MethodHookParam param) {
-                    sOplusProxyWakeLock = param.thisObject;
-                    printLog("OplusProxyWakeLock instance captured");
-                }
+            XposedBridge.intercept(constructor, chain -> {
+                Object result = chain.proceed();
+                sOplusProxyWakeLock = chain.getThisObject();
+                printLog("OplusProxyWakeLock instance captured");
+                return result;
             });
             constructorHooks++;
         }
@@ -502,22 +536,16 @@ public class OplusProxyFix extends XposedModule {
     /** UID was freshly resolved by this delivery; callers must not reuse it across events. */
     public static void unfreeze(String target, int uid) {
         Method method = sUnfreezeMethod;
-        if (method == null) {
+        java.util.function.IntFunction<Object[]> argFactory = sUnfreezeArgFactory;
+        if (method == null || argFactory == null || uid < 0) {
             return;
         }
-        Object receiver = Modifier.isStatic(method.getModifiers()) ? null : sOplusProxyWakeLock;
-        if (!Modifier.isStatic(method.getModifiers()) && receiver == null) {
-            return;
-        }
-
-        if (uid < 0) return;
-
-        Object[] args = createUnfreezeArguments(method.getParameterTypes(), uid);
-        if (args == null) {
-            printLog("unsupported Oplus unfreeze arguments: " + describeMethod(method));
+        Object receiver = sUnfreezeIsStatic ? null : sOplusProxyWakeLock;
+        if (!sUnfreezeIsStatic && receiver == null) {
             return;
         }
 
+        Object[] args = argFactory.apply(uid);
         try {
             method.invoke(receiver, args);
             printLog("unfreeze " + target + ", uid=" + uid, true);
@@ -541,14 +569,6 @@ public class OplusProxyFix extends XposedModule {
         return uid;
     }
 
-    static boolean hasActiveFcmDeliveryWindow() {
-        return sFcmDeliveryWindows.hasActiveWindow(SystemClock.elapsedRealtime());
-    }
-
-    static boolean isInFcmDeliveryWindow(int uid) {
-        return isDeliveryTargetAllowed(sFcmDeliveryWindows.packageName(uid, SystemClock.elapsedRealtime()));
-    }
-
     static boolean isInFcmDeliveryWindow(int uid, String target) {
         return sFcmDeliveryWindows.contains(uid, target, SystemClock.elapsedRealtime())
                 && isDeliveryTargetAllowed(target);
@@ -556,6 +576,11 @@ public class OplusProxyFix extends XposedModule {
 
     private static String getFcmDeliveryPackage(int uid) {
         return sFcmDeliveryWindows.packageName(uid, SystemClock.elapsedRealtime());
+    }
+
+    private static String allowedFcmDeliveryPackage(int uid, long now) {
+        String pkg = sFcmDeliveryWindows.packageName(uid, now);
+        return isDeliveryTargetAllowed(pkg) ? pkg : null;
     }
 
     /** Prevent ColorOS background-network control from closing the target socket mid-push. */
@@ -570,23 +595,27 @@ public class OplusProxyFix extends XposedModule {
             Class<?>[] types = method.getParameterTypes();
             if (types.length == 0 || !Pair.class.isAssignableFrom(types[0])) continue;
 
-            XposedBridge.hookMethod(method, new XC_MethodHook() {
-                @Override
-                protected void beforeHookedMethod(MethodHookParam param) {
-                    if (param.args.length == 0 || !(param.args[0] instanceof Pair)) return;
-                    Pair<?, ?> update = (Pair<?, ?>) param.args[0];
-                    if (!(update.first instanceof Integer) || !(update.second instanceof Boolean)) {
-                        return;
-                    }
-                    int uid = (Integer) update.first;
-                    boolean networkRestore = (Boolean) update.second;
-                    if (!networkRestore && isInFcmDeliveryWindow(uid)) {
-                        // true is the restore/remove-from-firewall branch in ColorOS 16.
-                        param.args[0] = Pair.create(uid, true);
-                        printLog("Oplus FCM socket-close bypass: pkg="
-                                + getFcmDeliveryPackage(uid) + ", uid=" + uid, true);
-                    }
+            final int paramCount = types.length;
+            XposedBridge.intercept(method, chain -> {
+                long now = SystemClock.elapsedRealtime();
+                if (!sFcmDeliveryWindows.hasActiveWindow(now)) return chain.proceed();
+                Object first = chain.getArg(0);
+                if (!(first instanceof Pair<?, ?> update)
+                        || !(update.first instanceof Integer uid)
+                        || !(update.second instanceof Boolean networkRestore)
+                        || networkRestore) {
+                    return chain.proceed();
                 }
+                String pkg = allowedFcmDeliveryPackage(uid, now);
+                if (pkg == null) return chain.proceed();
+                // true is the restore/remove-from-firewall branch in ColorOS 16+.
+                printLog("Oplus FCM socket-close bypass: pkg=" + pkg + ", uid=" + uid, true);
+                if (paramCount == 1) {
+                    return chain.proceed(new Object[]{Pair.create(uid, true)});
+                }
+                Object[] rewritten = chain.getArgs().toArray(new Object[paramCount]);
+                rewritten[0] = Pair.create(uid, true);
+                return chain.proceed(rewritten);
             });
             hooks++;
             printLog("Oplus app network-control hook active: " + describeMethod(method));
@@ -616,18 +645,22 @@ public class OplusProxyFix extends XposedModule {
             if (!stateMachineOnly && important == null) continue;
 
             final Object noFreezeResult = important;
-            XposedBridge.hookMethod(method, new XC_MethodHook() {
-                @Override
-                protected void beforeHookedMethod(MethodHookParam param) {
-                    if (!hasActiveFcmDeliveryWindow() || param.args.length == 0 || param.args[0] == null) return;
-                    int uid = getHansPackageUid(param.args[0]);
-                    if (uid >= 0 && isInFcmDeliveryWindow(uid)) {
-                        printLog("Oplus FCM Hans-freeze bypass: pkg="
-                                + getFcmDeliveryPackage(uid) + ", uid=" + uid
-                                + ", method=" + method.getName(), true);
-                        param.setResult(noFreezeResult);
+            final String methodName = method.getName();
+            XposedBridge.hookBefore(method, chain -> {
+                long now = SystemClock.elapsedRealtime();
+                if (!sFcmDeliveryWindows.hasActiveWindow(now)) return XposedBridge.PROCEED;
+                Object targetObj = chain.getArg(0);
+                if (targetObj == null) return XposedBridge.PROCEED;
+                int uid = getHansPackageUid(targetObj);
+                if (uid >= 0) {
+                    String pkg = allowedFcmDeliveryPackage(uid, now);
+                    if (pkg != null) {
+                        printLog("Oplus FCM Hans-freeze bypass: pkg=" + pkg + ", uid=" + uid
+                                + ", method=" + methodName, true);
+                        return noFreezeResult;
                     }
                 }
+                return XposedBridge.PROCEED;
             });
             hooks++;
             printLog("Oplus Hans FCM-window hook active: " + describeMethod(method));
@@ -650,31 +683,32 @@ public class OplusProxyFix extends XposedModule {
                     && isBooleanType(method.getReturnType())
                     && method.getParameterTypes().length > 0
                     && !method.getParameterTypes()[0].isPrimitive()) {
-                XposedBridge.hookMethod(method, new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam param) {
-                        if (!hasActiveFcmDeliveryWindow() || param.args.length == 0 || param.args[0] == null) return;
-                        int uid = getHansPackageUid(param.args[0]);
-                        if (uid >= 0 && isInFcmDeliveryWindow(uid)) {
-                            printLog("Oplus FCM cgroup-freeze bypass: pkg="
-                                    + getFcmDeliveryPackage(uid) + ", uid=" + uid, true);
-                            param.setResult(false);
+                XposedBridge.hookBefore(method, chain -> {
+                    long now = SystemClock.elapsedRealtime();
+                    if (!sFcmDeliveryWindows.hasActiveWindow(now)) return XposedBridge.PROCEED;
+                    Object targetObj = chain.getArg(0);
+                    if (targetObj == null) return XposedBridge.PROCEED;
+                    int uid = getHansPackageUid(targetObj);
+                    if (uid >= 0) {
+                        String pkg = allowedFcmDeliveryPackage(uid, now);
+                        if (pkg != null) {
+                            printLog("Oplus FCM cgroup-freeze bypass: pkg=" + pkg + ", uid=" + uid, true);
+                            return Boolean.FALSE;
                         }
                     }
+                    return XposedBridge.PROCEED;
                 });
                 hooks++;
                 printLog("Oplus Hans cgroup hook active: " + describeMethod(method));
             } else if (isFastFreezeEnter(method)) {
-                XposedBridge.hookMethod(method, new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam param) {
-                        int uid = (Integer) param.args[0];
-                        if (isInFcmDeliveryWindow(uid)) {
-                            printLog("Oplus FCM fast-freeze bypass: pkg="
-                                    + getFcmDeliveryPackage(uid) + ", uid=" + uid, true);
-                            param.setResult(null);
-                        }
+                XposedBridge.hookBefore(method, chain -> {
+                    int uid = (Integer) chain.getArg(0);
+                    String pkg = allowedFcmDeliveryPackage(uid, SystemClock.elapsedRealtime());
+                    if (pkg != null) {
+                        printLog("Oplus FCM fast-freeze bypass: pkg=" + pkg + ", uid=" + uid, true);
+                        return null;
                     }
+                    return XposedBridge.PROCEED;
                 });
                 hooks++;
                 printLog("Oplus Hans fast-freezer hook active: " + describeMethod(method));
@@ -684,10 +718,13 @@ public class OplusProxyFix extends XposedModule {
     }
 
     private static boolean isFastFreezeEnter(Method method) {
-        String[] types = java.util.Arrays.stream(method.getParameterTypes())
-                .map(Class::getName).toArray(String[]::new);
-        return io.github.zopulus.ffc.util.HansSignature.isFastFreezeEnter(
-                method.getName(), method.getReturnType().getName(), types);
+        if (method.getReturnType() != void.class) return false;
+        String name = method.getName();
+        Class<?>[] types = method.getParameterTypes();
+        if ("fastFreezeEnter".equals(name)) {
+            return types.length == 2 && types[0] == int.class && types[1] == String.class;
+        }
+        return "FastFreezeEnter".equals(name) && types.length == 1 && types[0] == int.class;
     }
 
     private static final Object[] EMPTY_ARGS = new Object[0];
@@ -707,33 +744,43 @@ public class OplusProxyFix extends XposedModule {
         }
     }
 
-    private static Object[] createUnfreezeArguments(Class<?>[] types, int uid) {
-        Object[] args = new Object[types.length];
-        boolean uidAssigned = false;
+    private static java.util.function.IntFunction<Object[]> buildUnfreezeArgFactory(Class<?>[] types) {
+        Object[] template = new Object[types.length];
+        int uidSlot = -1;
         for (int i = 0; i < types.length; i++) {
             Class<?> type = types[i];
             if (type == int.class || type == Integer.class) {
-                args[i] = uidAssigned ? 0 : uid;
-                uidAssigned = true;
+                if (uidSlot < 0) {
+                    uidSlot = i;
+                } else {
+                    template[i] = 0;
+                }
             } else if (WorkSource.class.isAssignableFrom(type)) {
-                args[i] = new WorkSource();
+                template[i] = new WorkSource();
             } else if (type == String.class || CharSequence.class.isAssignableFrom(type)) {
-                args[i] = "FCMFix";
+                template[i] = "FCMFix";
             } else if (type == boolean.class || type == Boolean.class) {
-                args[i] = false;
+                template[i] = Boolean.FALSE;
             } else if (type == long.class || type == Long.class) {
-                args[i] = 0L;
+                template[i] = 0L;
             } else if (type == float.class || type == Float.class) {
-                args[i] = 0F;
+                template[i] = 0F;
             } else if (type == double.class || type == Double.class) {
-                args[i] = 0D;
+                template[i] = 0D;
             } else if (!type.isPrimitive()) {
-                args[i] = null;
+                template[i] = null;
             } else {
                 return null;
             }
         }
-        return uidAssigned ? args : null;
+        if (uidSlot < 0) return null;
+        if (types.length == 1) return uid -> new Object[]{uid};
+        final int targetSlot = uidSlot;
+        return uid -> {
+            Object[] args = template.clone();
+            args[targetSlot] = uid;
+            return args;
+        };
     }
 
     private void startHookIsGoogleRestricInfoOn() {
@@ -765,20 +812,18 @@ public class OplusProxyFix extends XposedModule {
                 continue;
             }
             final IntentExtractor intentExtractor = resolveIntentExtractor(method);
-            XposedBridge.hookMethod(method, new XC_MethodHook() {
-                @Override
-                protected void beforeHookedMethod(MethodHookParam param) {
-                    if (!isBootComplete) return;
-                    Intent intent = intentExtractor.extract(param.args);
-                    if (intent == null || !isFCMIntent(intent)) return;
+            XposedBridge.hookBefore(method, chain -> {
+                if (!isBootComplete) return XposedBridge.PROCEED;
+                Intent intent = intentExtractor.extract(chain);
+                if (intent == null || !FcmTrust.isAction(intent.getAction())) return XposedBridge.PROCEED;
 
-                    String target = explicitTarget(intent);
-                    if (trustedDelivery(intent, target, param)) {
-                        printLog("Oplus classify restriction bypass: pkg=" + target
-                                + ", action=" + intent.getAction(), true);
-                        param.setResult(false);
-                    }
+                String target = explicitTarget(intent);
+                if (trustedDelivery(intent, target, chain)) {
+                    printLog("Oplus classify restriction bypass: pkg=" + target
+                            + ", action=" + intent.getAction(), true);
+                    return Boolean.FALSE;
                 }
+                return XposedBridge.PROCEED;
             });
             hooks++;
             printLog("Oplus classify hook active: " + describeMethod(method));
@@ -805,21 +850,20 @@ public class OplusProxyFix extends XposedModule {
                 continue;
             }
             final IntentExtractor intentExtractor = resolveIntentExtractor(method);
-            XposedBridge.hookMethod(method, new XC_MethodHook() {
-                @Override
-                protected void beforeHookedMethod(MethodHookParam param) {
-                    if (!isBootComplete) return;
-                    if (!hasStringArgument(param.args, TYPE_BIND_SERVICE_FROM_GCM)
-                            && !hasStringArgument(param.args, START_PROCESS_FROM_GCM_BIND_SERVICE)) {
-                        return;
-                    }
-                    Intent intent = intentExtractor.extract(param.args);
-                    String target = explicitTarget(intent);
-                    if (trustedDelivery(intent, target, param)) {
-                        printLog("Oplus GCM bind-service bypass: pkg=" + target, true);
-                        param.setResult(true);
-                    }
+            XposedBridge.hookBefore(method, chain -> {
+                if (!isBootComplete) return XposedBridge.PROCEED;
+                java.util.List<Object> args = chain.getArgs();
+                if (!hasStringArgument(args, TYPE_BIND_SERVICE_FROM_GCM)
+                        && !hasStringArgument(args, START_PROCESS_FROM_GCM_BIND_SERVICE)) {
+                    return XposedBridge.PROCEED;
                 }
+                Intent intent = intentExtractor.extract(chain);
+                String target = explicitTarget(intent);
+                if (trustedDelivery(intent, target, chain)) {
+                    printLog("Oplus GCM bind-service bypass: pkg=" + target, true);
+                    return Boolean.TRUE;
+                }
+                return XposedBridge.PROCEED;
             });
             hooks++;
             printLog("Oplus GCM bind hook active: " + describeMethod(method));
@@ -843,20 +887,18 @@ public class OplusProxyFix extends XposedModule {
                 continue;
             }
             final IntentExtractor intentExtractor = resolveIntentExtractor(method);
-            XposedBridge.hookMethod(method, new XC_MethodHook() {
-                @Override
-                protected void beforeHookedMethod(MethodHookParam param) {
-                    if (!isBootComplete) return;
-                    Intent intent = intentExtractor.extract(param.args);
-                    if (intent == null || !isFCMIntent(intent)) return;
+            XposedBridge.hookBefore(method, chain -> {
+                if (!isBootComplete) return XposedBridge.PROCEED;
+                Intent intent = intentExtractor.extract(chain);
+                if (intent == null || !FcmTrust.isAction(intent.getAction())) return XposedBridge.PROCEED;
 
-                    String target = explicitTarget(intent);
-                    if (trustedDelivery(intent, target, param)) {
-                        printLog("Oplus FCM start-service bypass: pkg=" + target
-                                + ", action=" + intent.getAction(), true);
-                        param.setResult(true);
-                    }
+                String target = explicitTarget(intent);
+                if (trustedDelivery(intent, target, chain)) {
+                    printLog("Oplus FCM start-service bypass: pkg=" + target
+                            + ", action=" + intent.getAction(), true);
+                    return Boolean.TRUE;
                 }
+                return XposedBridge.PROCEED;
             });
             hooks++;
             printLog("Oplus FCM start hook active: " + describeMethod(method));
@@ -880,16 +922,12 @@ public class OplusProxyFix extends XposedModule {
             if (notProxy == null) continue;
 
             final Object finalNotProxy = notProxy;
-            XposedBridge.hookMethod(method, new XC_MethodHook() {
-                @Override
-                protected void beforeHookedMethod(MethodHookParam param) {
-                    if (param.args.length == 0 || !(param.args[0] instanceof String)) return;
-                    String packageName = (String) param.args[0];
-                    if (isGoogleCorePackage(packageName)) {
-                        printLog("Oplus Hans GMS restriction bypass: pkg=" + packageName, true);
-                        param.setResult(finalNotProxy);
-                    }
+            XposedBridge.hookBefore(method, chain -> {
+                if (chain.getArg(0) instanceof String packageName && isGoogleCorePackage(packageName)) {
+                    printLog("Oplus Hans GMS restriction bypass: pkg=" + packageName, true);
+                    return finalNotProxy;
                 }
+                return XposedBridge.PROCEED;
             });
             hooks++;
             printLog("Oplus Hans restriction hook active: " + describeMethod(method));
@@ -910,21 +948,16 @@ public class OplusProxyFix extends XposedModule {
                     && method.getReturnType() != Boolean.class) {
                 continue;
             }
-            XposedBridge.hookMethod(method, new XC_MethodHook() {
-                @Override
-                protected void beforeHookedMethod(MethodHookParam param) {
-                    param.setResult(result);
-                }
-            });
+            XposedBridge.hookBefore(method, chain -> result);
             hooks++;
             printLog("Oplus restriction hook active: " + describeMethod(method));
         }
         return hooks;
     }
 
-    private boolean hasStringArgument(Object[] args, String expected) {
-        for (Object arg : args) {
-            if (expected.equals(arg)) return true;
+    private static boolean hasStringArgument(java.util.List<Object> args, String expected) {
+        for (int i = 0, n = args.size(); i < n; i++) {
+            if (expected.equals(args.get(i))) return true;
         }
         return false;
     }
@@ -946,7 +979,7 @@ public class OplusProxyFix extends XposedModule {
     }
 
     private interface IntentExtractor {
-        Intent extract(Object[] args);
+        Intent extract(io.github.libxposed.api.XposedInterface.Chain chain);
     }
 
     private static IntentExtractor resolveIntentExtractor(Method method) {
@@ -954,7 +987,7 @@ public class OplusProxyFix extends XposedModule {
         for (int i = 0; i < types.length; i++) {
             if (Intent.class.isAssignableFrom(types[i])) {
                 final int index = i;
-                return args -> args[index] instanceof Intent ? (Intent) args[index] : null;
+                return chain -> chain.getArg(index) instanceof Intent intent ? intent : null;
             }
         }
         for (int i = 0; i < types.length; i++) {
@@ -963,40 +996,19 @@ public class OplusProxyFix extends XposedModule {
             if (field != null && Intent.class.isAssignableFrom(field.getType())) {
                 final int index = i;
                 final java.lang.reflect.Field intentField = field;
-                return args -> {
-                    Object holder = args[index];
+                return chain -> {
+                    Object holder = chain.getArg(index);
                     if (holder == null) return null;
                     try {
                         Object nested = intentField.get(holder);
-                        return nested instanceof Intent ? (Intent) nested : null;
+                        return nested instanceof Intent intent ? intent : null;
                     } catch (Throwable ignored) {
                         return null;
                     }
                 };
             }
         }
-        return OplusProxyFix::findIntentArgumentFallback;
-    }
-
-    private static Intent findIntentArgumentFallback(Object[] args) {
-        for (Object arg : args) {
-            if (arg instanceof Intent) {
-                return (Intent) arg;
-            }
-        }
-        for (Object arg : args) {
-            if (arg == null || arg instanceof String || arg instanceof Number || arg instanceof Boolean) continue;
-            java.lang.reflect.Field field = XposedHelpers.findFieldIfExists(arg.getClass(), "intent");
-            if (field == null) continue;
-            try {
-                Object nestedIntent = field.get(arg);
-                if (nestedIntent instanceof Intent) {
-                    return (Intent) nestedIntent;
-                }
-            } catch (Throwable ignored) {
-            }
-        }
-        return null;
+        return chain -> null;
     }
 
     private Object getNoProxyResult(Class<?> returnType) {

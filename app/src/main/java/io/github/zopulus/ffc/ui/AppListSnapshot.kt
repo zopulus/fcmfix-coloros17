@@ -3,19 +3,31 @@ package io.github.zopulus.ffc.ui
 internal enum class AppFilter { ALL, ALLOWED, DISABLED }
 
 /** Freeze grouping for a visit, and filter membership until the next selection. */
-internal class AppListSnapshot(allowedPackages: Set<String>) {
-    private val allowed = allowedPackages.toSet()
-
+internal class AppListSnapshot(private val allowed: Set<String>) {
     fun includes(packageName: String, filter: AppFilter): Boolean = when (filter) {
         AppFilter.ALL -> true
         AppFilter.ALLOWED -> packageName in allowed
         AppFilter.DISABLED -> packageName !in allowed
     }
 
-    /** Keep the caller's locale-aware name order within each group. */
-    fun <T> grouped(apps: List<T>, packageName: (T) -> String): List<T> {
-        val (enabled, disabled) = apps.partition { packageName(it) in allowed }
-        return enabled + disabled
+    /** Keep the caller's locale-aware name order within each group in a single pass. */
+    fun <T> groupedAndFiltered(
+        apps: List<T>,
+        filterSnapshot: AppListSnapshot,
+        filter: AppFilter,
+        packageName: (T) -> String,
+    ): List<T> {
+        if (apps.isEmpty()) return emptyList()
+        return buildList(apps.size) {
+            for (app in apps) {
+                val pkg = packageName(app)
+                if (pkg in allowed && filterSnapshot.includes(pkg, filter)) add(app)
+            }
+            for (app in apps) {
+                val pkg = packageName(app)
+                if (pkg !in allowed && filterSnapshot.includes(pkg, filter)) add(app)
+            }
+        }
     }
 }
 
@@ -25,6 +37,7 @@ internal class AppListSession {
     private var userEdited = false
     private var ordering: AppListSnapshot? = null
     private var filtering: AppListSnapshot? = null
+    private var cachedSnapshots: Snapshots? = null
     private var lastAllowed: Set<String>? = null
     private var lastFilter: AppFilter? = null
 
@@ -32,12 +45,21 @@ internal class AppListSession {
 
     fun snapshots(allowed: Set<String>, filter: AppFilter): Snapshots {
         val loaded = ordering == null || !userEdited && lastAllowed != allowed
-        if (loaded) {
-            lastAllowed = allowed.toSet()
-            ordering = AppListSnapshot(allowed)
+        val filterChanged = loaded || filtering == null || lastFilter != filter
+        if (!loaded && !filterChanged) {
+            cachedSnapshots?.let { return it }
         }
-        if (loaded || filtering == null || lastFilter != filter) filtering = AppListSnapshot(allowed)
-        lastFilter = filter
-        return Snapshots(requireNotNull(ordering), requireNotNull(filtering))
+        val snapshot = if (loaded || filterChanged) AppListSnapshot(allowed.toSet()) else null
+        if (loaded) {
+            lastAllowed = allowed
+            ordering = snapshot
+        }
+        if (filterChanged) {
+            filtering = snapshot
+            lastFilter = filter
+        }
+        return Snapshots(requireNotNull(ordering), requireNotNull(filtering)).also {
+            cachedSnapshots = it
+        }
     }
 }

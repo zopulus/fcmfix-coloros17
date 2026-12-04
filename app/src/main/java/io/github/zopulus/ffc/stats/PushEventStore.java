@@ -2,7 +2,9 @@ package io.github.zopulus.ffc.stats;
 
 import android.content.ContentValues;
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.database.Cursor;
+import android.database.DatabaseUtils;
 import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteOpenHelper;
 import android.os.Bundle;
@@ -12,15 +14,27 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicLong;
 
 public final class PushEventStore extends SQLiteOpenHelper {
     private static final int MAX_ROWS = 4096;
     private static final long CLOCK_SKEW_TOLERANCE_MS = 5000L;
+    private static final long PRUNE_INTERVAL_MS = 5 * 60_000L;
     private static final String TABLE = "events";
+    private static final String PREFS_NAME = "push_statistics";
+    private static final String KEY_CLEARED_AT = "cleared_at";
     private static final String TRACKED_KINDS = "(kind = " + PushEvent.BROADCAST
             + " OR kind BETWEEN " + PushEvent.CONNECTION_ESTABLISHED + " AND " + PushEvent.CONNECTION_BOUNDARY + ")";
     private static PushEventStore instance;
+    private final SharedPreferences metaPrefs;
     private final CopyOnWriteArrayList<Runnable> observers = new CopyOnWriteArrayList<>();
+    private final AtomicLong writeSequence = new AtomicLong(1L);
+    private volatile long lastPruneAt;
+    private volatile long clearedAt;
+    private volatile LinkStatus linkStatus = new LinkStatus(-1, true, 0, 0L, 0);
+
+    public record LinkStatus(int transport, boolean heartbeatEnabled, int heartbeatTier,
+                             long observedAt, int connectionState) {}
 
     public static synchronized PushEventStore get(Context context) {
         if (instance == null) instance = new PushEventStore(context.getApplicationContext());
@@ -30,6 +44,15 @@ public final class PushEventStore extends SQLiteOpenHelper {
     private PushEventStore(Context context) {
         super(context, new File(context.getNoBackupFilesDir(), "push-statistics.db").getPath(), null, 3);
         setWriteAheadLoggingEnabled(true);
+        metaPrefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        clearedAt = metaPrefs.getLong(KEY_CLEARED_AT, 0L);
+    }
+
+    @Override public void onConfigure(SQLiteDatabase db) {
+        super.onConfigure(db);
+        try (Cursor ignored = db.rawQuery("PRAGMA journal_size_limit = 65536", null)) {
+            // Cap persistent WAL file size at 64 KB instead of Android's 512 KB default.
+        }
     }
 
     @Override public void onCreate(SQLiteDatabase db) {
@@ -83,25 +106,88 @@ public final class PushEventStore extends SQLiteOpenHelper {
         observers.remove(observer);
     }
 
-    public void write(ArrayList<Bundle> batch) {
-        if (batch == null || batch.isEmpty() || batch.size() > PushEvent.BATCH_SIZE) return;
+    public long writeSequence() {
+        return writeSequence.get();
+    }
+
+    public LinkStatus linkStatus() {
+        return linkStatus;
+    }
+
+    public void updateLinkStatus(Bundle extras) {
+        if (extras == null || !extras.containsKey("transport")) return;
+        LinkStatus current = linkStatus;
+        long observedAt = extras.containsKey("observedAt")
+                ? extras.getLong("observedAt", 0L) : current.observedAt();
+        int connectionState = extras.containsKey("connectionState")
+                ? extras.getInt("connectionState", 0) : current.connectionState();
+        LinkStatus next = new LinkStatus(
+                extras.getInt("transport", -1),
+                extras.getBoolean("heartbeatEnabled", true),
+                extras.getInt("heartbeatTier", 0),
+                observedAt,
+                connectionState);
+        if (!next.equals(current)) {
+            linkStatus = next;
+            observers.forEach(Runnable::run);
+        }
+    }
+
+    public void clear() {
         long now = System.currentTimeMillis();
+        clearedAt = now;
+        metaPrefs.edit().putLong(KEY_CLEARED_AT, now).apply();
+        LinkStatus current = linkStatus;
+        linkStatus = new LinkStatus(current.transport(), current.heartbeatEnabled(), current.heartbeatTier(), 0L, 0);
         SQLiteDatabase db = getWritableDatabase();
-        boolean changed = false;
         db.beginTransaction();
         try {
-            db.delete(TABLE, "time < ?", new String[]{Long.toString(now - PushEvent.HISTORY_MS)});
-            for (Bundle event : batch) changed |= insert(db, event, now);
-            db.execSQL("DELETE FROM events WHERE rowid IN "
-                    + "(SELECT rowid FROM events ORDER BY time DESC, rowid DESC LIMIT -1 OFFSET " + MAX_ROWS + ")");
+            db.delete(TABLE, null, null);
             db.setTransactionSuccessful();
         } finally {
             db.endTransaction();
         }
-        if (changed) observers.forEach(Runnable::run);
+        try (Cursor ignored = db.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null)) {
+            // Reclaim WAL space immediately when user clears statistics.
+        }
+        writeSequence.incrementAndGet();
+        observers.forEach(Runnable::run);
     }
 
-    private static boolean insert(SQLiteDatabase db, Bundle event, long now) {
+    public void write(ArrayList<Bundle> batch) {
+        if (batch == null || batch.isEmpty() || batch.size() > PushEvent.BATCH_SIZE) return;
+        long now = System.currentTimeMillis();
+        long minTime = clearedAt;
+        if (minTime > now + CLOCK_SKEW_TOLERANCE_MS) {
+            minTime = now;
+            clearedAt = now;
+            metaPrefs.edit().putLong(KEY_CLEARED_AT, now).apply();
+        }
+        SQLiteDatabase db = getWritableDatabase();
+        boolean changed = false;
+        db.beginTransaction();
+        try {
+            for (Bundle event : batch) changed |= insert(db, event, now, minTime);
+            if (now - lastPruneAt >= PRUNE_INTERVAL_MS) {
+                lastPruneAt = now;
+                changed |= db.delete(TABLE, "time < ?", new String[]{Long.toString(now - PushEvent.HISTORY_MS)}) > 0;
+                if (DatabaseUtils.queryNumEntries(db, TABLE) > MAX_ROWS) {
+                    db.execSQL("DELETE FROM events WHERE rowid IN "
+                            + "(SELECT rowid FROM events ORDER BY time DESC, rowid DESC LIMIT -1 OFFSET " + MAX_ROWS + ")");
+                    changed = true;
+                }
+            }
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
+        }
+        if (changed) {
+            writeSequence.incrementAndGet();
+            observers.forEach(Runnable::run);
+        }
+    }
+
+    private static boolean insert(SQLiteDatabase db, Bundle event, long now, long minTime) {
         if (event == null) return false;
         String id = event.getString("id");
         long time = event.getLong("time");
@@ -110,6 +196,7 @@ public final class PushEventStore extends SQLiteOpenHelper {
         int result = event.getInt("result");
         if (id == null || id.length() > 65
                 || time < now - PushEvent.HISTORY_MS || time > now + CLOCK_SKEW_TOLERANCE_MS
+                || (kind != PushEvent.CONNECTION_BOUNDARY && time < minTime)
                 || (kind != PushEvent.BROADCAST &&
                     (kind < PushEvent.CONNECTION_ESTABLISHED || kind > PushEvent.CONNECTION_BOUNDARY))) return false;
         if (kind == PushEvent.BROADCAST && (app == null || app.isEmpty() || app.length() > 255)) return false;

@@ -4,15 +4,13 @@ import android.content.Intent;
 import android.content.Context;
 import android.os.Handler;
 import java.util.ArrayList;
-import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import io.github.zopulus.ffc.util.RetryingTask;
 import java.lang.reflect.Constructor;
 import android.content.pm.PackageManager;
 
-import io.github.zopulus.ffc.libxposed.XC_MethodHook;
 import io.github.zopulus.ffc.libxposed.XposedBridge;
 import io.github.zopulus.ffc.libxposed.XposedHelpers;
 
@@ -25,13 +23,20 @@ import java.lang.reflect.Method;
  * Calls made directly by Settings/TrafficMonitor are outside this hook's process.
  */
 public class OplusBatteryNetworkFix extends XposedModule {
-    private static final ScheduledExecutorService RESTRICTION_RETRIES =
-            Executors.newSingleThreadScheduledExecutor(action -> {
+    private static final ScheduledThreadPoolExecutor RESTRICTION_RETRIES =
+            new ScheduledThreadPoolExecutor(1, action -> {
                 Thread thread = new Thread(action, "FCMFix-network");
                 thread.setDaemon(true);
                 return thread;
             });
+
+    static {
+        RESTRICTION_RETRIES.setRemoveOnCancelPolicy(true);
+        RESTRICTION_RETRIES.setKeepAliveTime(30, TimeUnit.SECONDS);
+        RESTRICTION_RETRIES.allowCoreThreadTimeOut(true);
+    }
     private volatile Object googleController;
+    private int consecutiveFailures;
     private final RetryingTask verification = new RetryingTask((action, delay) -> {
         ScheduledFuture<?> future = RESTRICTION_RETRIES.schedule(action, delay, TimeUnit.MILLISECONDS);
         return () -> future.cancel(false);
@@ -49,8 +54,8 @@ public class OplusBatteryNetworkFix extends XposedModule {
     }
 
     private void requestRestrictionVerification() {
-        // A config callback can arrive while the subclass is still being constructed.
-        if (verification != null) verification.request();
+        consecutiveFailures = 0;
+        verification.request();
     }
 
     private boolean tryReleaseExistingRestriction() {
@@ -110,7 +115,16 @@ public class OplusBatteryNetworkFix extends XposedModule {
         } finally {
             printLog("Google OEM network verification: " + policyState + ": " + policyDetail, true);
         }
-        return !"failed".equals(policyState);
+        boolean ok = !"failed".equals(policyState);
+        if (ok) {
+            consecutiveFailures = 0;
+            HookInstaller.updateCheck("Oplus Battery UID policy verification", true, null);
+            HookInstaller.reportAsync(context, SELF_PACKAGE_NAME, false);
+        } else if (++consecutiveFailures >= 3) {
+            HookInstaller.updateCheck("Oplus Battery UID policy verification", false, policyDetail);
+            HookInstaller.reportAsync(context, SELF_PACKAGE_NAME, false);
+        }
+        return ok;
     }
 
     private static volatile Boolean ignoresGmsUserSet;
@@ -143,7 +157,6 @@ public class OplusBatteryNetworkFix extends XposedModule {
                 installInitialRestrictionRelease(XposedHelpers.findClass(ColorOs17Compat.GOOGLE_CONTROLLER, classLoader)));
         HookInstaller.install("Oplus Battery GMS network policy", this::startHookGoogleNetworkPolicy);
         HookInstaller.install("Oplus Battery Google restrict broadcast", this::startHookGoogleRestrictBroadcast);
-        if (context != null || isConfigurationReady()) requestRestrictionVerification();
     }
 
     /**
@@ -161,17 +174,14 @@ public class OplusBatteryNetworkFix extends XposedModule {
                     || parameters.length == 0 || parameters[0] != Intent.class) {
                 continue;
             }
-            XposedBridge.hookMethod(method, new XC_MethodHook() {
-                @Override
-                protected void beforeHookedMethod(MethodHookParam param) {
-                    Intent intent = (Intent) param.args[0];
-                    if (intent == null || !GOOGLE_RESTRICT_CHANGE.equals(intent.getAction())
-                            || !intent.getBooleanExtra(EXTRA_RESTRICT_ENABLE, false)) {
-                        return;
-                    }
+            XposedBridge.hookBefore(method, chain -> {
+                if (chain.getArg(0) instanceof Intent intent
+                        && GOOGLE_RESTRICT_CHANGE.equals(intent.getAction())
+                        && intent.getBooleanExtra(EXTRA_RESTRICT_ENABLE, false)) {
                     intent.putExtra(EXTRA_RESTRICT_ENABLE, false);
                     printLog("Oplus Battery Google restrict broadcast cleared", true);
                 }
+                return XposedBridge.PROCEED;
             });
             hooks++;
         }
@@ -196,24 +206,24 @@ public class OplusBatteryNetworkFix extends XposedModule {
                 continue;
             }
 
-            XposedBridge.hookMethod(method, new XC_MethodHook() {
-                @Override
-                protected void beforeHookedMethod(MethodHookParam param) {
-                    int uid = (Integer) param.args[0];
-                    int policy = (Integer) param.args[1];
-                    if (policy != POLICY_REJECT_ALL) return;
-                    if (context == null) {
-                        printLog("Oplus Battery network hook skipped before context initialization");
-                        return;
+            XposedBridge.intercept(method, chain -> {
+                Object rewritten = null;
+                try {
+                    int policy = (Integer) chain.getArg(1);
+                    if (policy == POLICY_REJECT_ALL) {
+                        if (context == null) {
+                            printLog("Oplus Battery network hook skipped before context initialization");
+                        } else if (ColorOs17Compat.isGoogleNetworkUid(context, (Integer) chain.getArg(0))) {
+                            int uid = (Integer) chain.getArg(0);
+                            // Let the original method clear any stale reject-all state in netd.
+                            rewritten = new Object[]{uid, POLICY_NONE};
+                            printLog("Oplus Battery GMS network reject bypass: uid=" + uid, true);
+                        }
                     }
-                    if (!ColorOs17Compat.isGoogleNetworkUid(context, uid)) {
-                        return;
-                    }
-
-                    // Let the original method clear any stale reject-all state in netd.
-                    param.args[1] = POLICY_NONE;
-                    printLog("Oplus Battery GMS network reject bypass: uid=" + uid, true);
+                } catch (Throwable error) {
+                    logOnce("Oplus Battery setUidPolicy hook failed: " + error);
                 }
+                return rewritten != null ? chain.proceed((Object[]) rewritten) : chain.proceed();
             });
             hooks++;
             printLog("Oplus Battery network hook active: " + method);
@@ -229,14 +239,13 @@ public class OplusBatteryNetworkFix extends XposedModule {
         for (Constructor<?> constructor : controllerClass.getDeclaredConstructors()) {
             try {
                 constructor.setAccessible(true);
-                XposedBridge.hookMethod(constructor, new XC_MethodHook() {
-                    @Override
-                    protected void afterHookedMethod(MethodHookParam param) {
-                        try {
-                            googleController = param.thisObject;
-                            if (isConfigurationReady()) requestRestrictionVerification();
-                        } catch (Throwable error) { printLog("Google controller capture unavailable: " + error); }
-                    }
+                XposedBridge.intercept(constructor, chain -> {
+                    Object result = chain.proceed();
+                    try {
+                        googleController = chain.getThisObject();
+                        if (isConfigurationReady()) requestRestrictionVerification();
+                    } catch (Throwable error) { printLog("Google controller capture unavailable: " + error); }
+                    return result;
                 });
                 hookedConstructors++;
             } catch (Throwable e) {

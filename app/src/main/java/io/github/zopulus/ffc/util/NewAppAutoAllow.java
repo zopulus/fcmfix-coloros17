@@ -13,10 +13,10 @@ public final class NewAppAutoAllow {
     }
 
     /** Process new installs only; neither opening an app nor replacing its APK enrolls it. */
-    public static boolean add(JSONObject json, String packageName, boolean fcm, boolean newInstall, String eventId) throws Exception {
+    public static boolean add(JSONObject json, String packageName, String eventId) throws Exception {
         if (eventId == null || eventId.isEmpty()) throw new IllegalArgumentException("Missing installation event ID");
         ConfigSnapshot config = ConfigCodec.fromJson(json);
-        if (packageName == null || packageName.isEmpty() || !fcm || !newInstall
+        if (packageName == null || packageName.isEmpty()
                 || !config.options.get(ConfigSchema.KEY_AUTO_ALLOW_NEW_APPS)
                 || config.installEvents.contains(eventId)) return false;
         Set<String> allowed = new HashSet<>(config.allowList);

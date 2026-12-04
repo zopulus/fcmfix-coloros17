@@ -8,7 +8,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 internal data class StatisticsEvent(
@@ -19,43 +18,99 @@ internal data class StatisticsEvent(
     val broadcastMillis: Long = -1,
 )
 
+internal data class LinkRuntimeStatus(
+    val transport: Int = -1,
+    val heartbeatEnabled: Boolean = true,
+    val heartbeatTier: Int = 0,
+    val observedAt: Long = 0L,
+    val connectionState: Int = 0,
+)
+
+private fun PushEventStore.LinkStatus.toRuntimeStatus() = LinkRuntimeStatus(
+    transport = transport(),
+    heartbeatEnabled = heartbeatEnabled(),
+    heartbeatTier = heartbeatTier(),
+    observedAt = observedAt(),
+    connectionState = connectionState(),
+)
+
 internal data class StatisticsSnapshot(
     val end: Long = 0,
     val events: List<StatisticsEvent> = emptyList(),
     val error: Boolean = false,
     val bootAt: Long = 0L,
+    val history: ConnectionHistory = ConnectionHistory(0L, 0L, emptyList(), null),
+    val currentPushCount: Int = 0,
+    val currentChart: StatisticsChart? = null,
+    val recentApps: List<AppStatistics> = emptyList(),
+    val linkStatus: LinkRuntimeStatus = LinkRuntimeStatus(),
 )
 
 internal fun Context.observePushStatistics() = PushEventStore.get(applicationContext).observe()
 
-private fun PushEventStore.observe() = callbackFlow {
-    val observer = Runnable { trySend(Unit) }
-    addObserver(observer)
-    val ticker = launch {
-        while (true) {
-            trySend(Unit)
-            delay(60_000L - Math.floorMod(System.currentTimeMillis(), 60_000L))
-        }
-    }
-    awaitClose {
-        ticker.cancel()
-        removeObserver(observer)
-    }
-}.conflate().map {
-    val now = System.currentTimeMillis()
-    val bootAt = now - SystemClock.elapsedRealtime()
-    try {
-        val events = read(now).use { cursor ->
-            buildList {
-                while (cursor.moveToNext()) {
-                    add(StatisticsEvent(cursor.getLong(0), cursor.getInt(1), cursor.getString(2),
-                        cursor.getInt(3), cursor.getLong(4)))
-                }
+private fun PushEventStore.observe() = kotlinx.coroutines.flow.flow {
+    var cachedSeq = -1L
+    var cachedEvents: List<StatisticsEvent> = emptyList()
+    callbackFlow {
+        val observer = Runnable { trySend(Unit) }
+        addObserver(observer)
+        val ticker = launch {
+            while (true) {
+                trySend(Unit)
+                delay(60_000L - Math.floorMod(System.currentTimeMillis(), 60_000L))
             }
         }
-        StatisticsSnapshot(end = now, events = events, bootAt = bootAt)
-    } catch (_: RuntimeException) {
-        StatisticsSnapshot(end = now, error = true, bootAt = bootAt)
+        awaitClose {
+            ticker.cancel()
+            removeObserver(observer)
+        }
+    }.conflate().collect {
+        val now = System.currentTimeMillis()
+        val bootAt = now - SystemClock.elapsedRealtime()
+        try {
+            val seq = writeSequence()
+            val events = if (seq == cachedSeq) {
+                val cutoff = now - PushEvent.HISTORY_MS
+                if (cachedEvents.lastOrNull()?.let { it.time < cutoff } == true) {
+                    cachedEvents.filter { it.time >= cutoff }.also { cachedEvents = it }
+                } else {
+                    cachedEvents
+                }
+            } else {
+                read(now).use { cursor ->
+                    buildList {
+                        while (cursor.moveToNext()) {
+                            add(StatisticsEvent(cursor.getLong(0), cursor.getInt(1), cursor.getString(2),
+                                cursor.getInt(3), cursor.getLong(4)))
+                        }
+                    }
+                }.also {
+                    cachedSeq = seq
+                    cachedEvents = it
+                }
+            }
+            val link = linkStatus().toRuntimeStatus()
+            val base = StatisticsSnapshot(end = now, events = events, bootAt = bootAt, linkStatus = link)
+            val history = base.computeConnectionHistory()
+            val currentChart = history.current?.takeIf { it.connected }?.let(base::chart)
+            val currentPushes = currentChart?.buckets?.sumOf { it.pushes }
+                ?: history.current?.let(base::pushCount)
+                ?: 0
+            val recent = appStatistics(events, since = now - RECENT_HISTORY_MS, until = now)
+            emit(
+                base.copy(
+                    history = history,
+                    currentPushCount = currentPushes,
+                    currentChart = currentChart,
+                    recentApps = recent,
+                )
+            )
+        } catch (_: RuntimeException) {
+            cachedSeq = -1L
+            cachedEvents = emptyList()
+            val link = linkStatus().toRuntimeStatus()
+            emit(StatisticsSnapshot(end = now, error = true, bootAt = bootAt, linkStatus = link))
+        }
     }
 }.flowOn(Dispatchers.IO)
 
@@ -64,18 +119,39 @@ private const val RECENT_HISTORY_MS = 6 * 60 * 60 * 1000L
 private const val BOOT_CLOCK_TOLERANCE_MS = 5_000L
 private const val PUSHES_PER_TILE = 5
 
+private val EMPTY_BROADCAST_TIME = BroadcastTime(0, null)
+
 internal class StatisticsBucket(val start: Long, val end: Long, events: List<StatisticsEvent>) {
     val pushes = events.size
-    val successes = events.count { it.result == 1 }
-    val failures = events.count { it.result == -1 }
-    val broadcastTime = broadcastTime(events)
-    val tiles = appStatistics(events)
-        .sortedWith(compareByDescending<AppStatistics> { it.pushes }.thenBy { it.packageName })
-        .flatMap { app ->
-            (0 until app.pushes step PUSHES_PER_TILE).map { index ->
-                PushTile(app, index / PUSHES_PER_TILE, minOf(PUSHES_PER_TILE, app.pushes - index))
+    val successes: Int
+    val failures: Int
+    val broadcastTime: BroadcastTime
+    val tiles: List<PushTile>
+
+    init {
+        if (events.isEmpty()) {
+            successes = 0
+            failures = 0
+            broadcastTime = EMPTY_BROADCAST_TIME
+            tiles = emptyList()
+        } else {
+            var ok = 0
+            var fail = 0
+            for (event in events) {
+                if (event.result == 1) ok++ else if (event.result == -1) fail++
             }
+            successes = ok
+            failures = fail
+            broadcastTime = broadcastTime(events)
+            tiles = appStatistics(events, sortByLastPush = false)
+                .sortedWith(compareByDescending<AppStatistics> { it.pushes }.thenBy { it.packageName })
+                .flatMap { app ->
+                    (0 until app.pushes step PUSHES_PER_TILE).map { index ->
+                        PushTile(app, index / PUSHES_PER_TILE, minOf(PUSHES_PER_TILE, app.pushes - index))
+                    }
+                }
         }
+    }
 }
 
 internal data class PushTile(val app: AppStatistics, val index: Int, val count: Int)
@@ -117,7 +193,7 @@ private fun StatisticsSnapshot.pushesDuring(session: ConnectionSpan): Sequence<S
         it.kind == PushEvent.BROADCAST && it.time >= session.start && it.time < session.end && it.time <= end
     }
 
-internal fun StatisticsSnapshot.connectionHistory(): ConnectionHistory {
+private fun StatisticsSnapshot.computeConnectionHistory(): ConnectionHistory {
     var state: Boolean? = null
     var stateStart = 0L
     var confirmedUntil = 0L
@@ -129,7 +205,20 @@ internal fun StatisticsSnapshot.connectionHistory(): ConnectionHistory {
         if (stateStart < until) spans.add(ConnectionSpan(stateStart, until, connected))
     }
 
-    events.asSequence()
+    val liveObservation = linkStatus.takeIf {
+        it.connectionState != 0 && it.observedAt in earliestBoot..end
+    }?.let {
+        sequenceOf(
+            StatisticsEvent(
+                time = minOf(end, it.observedAt),
+                kind = PushEvent.CONNECTION_OBSERVED,
+                packageName = null,
+                result = it.connectionState,
+            )
+        )
+    } ?: emptySequence()
+
+    (events.asSequence() + liveObservation)
         .filter { it.kind in PushEvent.CONNECTION_ESTABLISHED..PushEvent.CONNECTION_BOUNDARY && it.time in earliestBoot..end }
         .sortedWith(compareBy<StatisticsEvent> { it.time }.thenByDescending { it.kind == PushEvent.CONNECTION_BOUNDARY })
         .forEach { event ->
@@ -165,9 +254,6 @@ internal fun StatisticsSnapshot.connectionHistory(): ConnectionHistory {
     return ConnectionHistory(start, end, spans.filter { it.end > start }, current)
 }
 
-internal fun StatisticsSnapshot.recentApps(): List<AppStatistics> =
-    appStatistics(events.filter { it.time in (end - RECENT_HISTORY_MS)..end })
-
 internal fun compactDuration(milliseconds: Long): String {
     if (milliseconds <= 0) return "0"
     val seconds = milliseconds / 1000
@@ -193,19 +279,63 @@ internal data class AppStatistics(
 
 internal data class BroadcastTime(val samples: Int, val averageMillis: Long?)
 
-internal fun appStatistics(events: List<StatisticsEvent>): List<AppStatistics> =
-    events.asSequence()
-        .filter { it.kind == PushEvent.BROADCAST && it.packageName != null }
-        .groupBy { checkNotNull(it.packageName) }
-        .map { (name, pushes) ->
-            AppStatistics(name, pushes.size, pushes.count { it.result == 1 }, pushes.count { it.result == -1 },
-                pushes.maxOf { it.time }, broadcastTime(pushes))
+private class AppAcc {
+    var pushes = 0
+    var accepted = 0
+    var failures = 0
+    var lastPush = Long.MIN_VALUE
+    var sampleCount = 0
+    var sampleSum = 0L
+}
+
+internal fun appStatistics(
+    events: List<StatisticsEvent>,
+    since: Long = Long.MIN_VALUE,
+    until: Long = Long.MAX_VALUE,
+    sortByLastPush: Boolean = true,
+): List<AppStatistics> {
+    if (events.isEmpty()) return emptyList()
+    val byApp = LinkedHashMap<String, AppAcc>()
+    for (event in events) {
+        if (event.kind != PushEvent.BROADCAST) continue
+        val name = event.packageName ?: continue
+        if (event.time < since || event.time > until) continue
+        val acc = byApp.getOrPut(name, ::AppAcc)
+        acc.pushes++
+        if (event.result == 1) {
+            acc.accepted++
+            if (event.broadcastMillis >= 0) {
+                acc.sampleCount++
+                acc.sampleSum += event.broadcastMillis
+            }
+        } else if (event.result == -1) {
+            acc.failures++
         }
-        .sortedByDescending { it.lastPush }
+        if (event.time > acc.lastPush) acc.lastPush = event.time
+    }
+    return byApp.entries.map { (name, acc) ->
+        AppStatistics(
+            packageName = name,
+            pushes = acc.pushes,
+            accepted = acc.accepted,
+            failures = acc.failures,
+            lastPush = acc.lastPush,
+            broadcastTime = BroadcastTime(
+                acc.sampleCount,
+                if (acc.sampleCount > 0) acc.sampleSum / acc.sampleCount else null,
+            ),
+        )
+    }.let { list -> if (sortByLastPush) list.sortedByDescending { it.lastPush } else list }
+}
 
 private fun broadcastTime(events: List<StatisticsEvent>): BroadcastTime {
-    val samples = events.asSequence()
-        .filter { it.result == 1 && it.broadcastMillis >= 0 }
-        .map { it.broadcastMillis }.toList()
-    return BroadcastTime(samples.size, samples.takeIf { it.isNotEmpty() }?.average()?.toLong())
+    var count = 0
+    var sum = 0L
+    for (event in events) {
+        if (event.result == 1 && event.broadcastMillis >= 0) {
+            count++
+            sum += event.broadcastMillis
+        }
+    }
+    return BroadcastTime(count, if (count > 0) sum / count else null)
 }

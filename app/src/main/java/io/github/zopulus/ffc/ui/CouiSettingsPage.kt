@@ -36,14 +36,12 @@ internal fun CouiSettingsScreen(
     onStyleChange: (InterfaceStyle) -> Unit,
     onConfigChange: (FcmfixConfig) -> Unit,
     onLauncherIconHiddenChange: (Boolean) -> Unit,
-    onBack: (() -> Unit)? = null,
     bottomBarPadding: PaddingValues = PaddingValues(0.dp),
 ) {
     val listState = rememberLazyListState()
     CouiPageScaffold(
         title = stringResource(MainTab.SETTINGS.title),
         scrollBehavior = COUIScrollBehavior(),
-        onBack = onBack,
     ) { padding, behavior ->
         CouiSettingsPage(
             config, launcherIconHidden, listState, padding.withBottomBar(bottomBarPadding), behavior,
@@ -63,16 +61,14 @@ private fun CouiSettingsPage(
     onStyleChange: (InterfaceStyle) -> Unit,
     onConfigChange: (FcmfixConfig) -> Unit,
     onLauncherIconHiddenChange: (Boolean) -> Unit,
-    modifier: Modifier = Modifier,
 ) {
     var confirmation by remember { mutableStateOf<SettingConfirmation?>(null) }
     var showConfirmation by remember { mutableStateOf(false) }
-    val colors = COUITheme.colorScheme
     val groups = settingsGroups(config, launcherIconHidden, onConfigChange, onLauncherIconHiddenChange) {
         confirmation = it
         showConfirmation = true
     }
-    CouiPageList(listState, padding, scrollBehavior, modifier) {
+    CouiPageList(listState, padding, scrollBehavior) {
         groups.forEach { group ->
             item(key = group.title) {
                 PreferenceCategory(title = stringResource(group.title))
@@ -88,11 +84,8 @@ private fun CouiSettingsPage(
                                 SwitchPreference(
                                     title = stringResource(setting.title),
                                     summary = stringResource(setting.summary),
-                                    startAction = {
-                                        CouiRowIcon(setting.icon, if (setting.enabled) colors.primary else colors.disabledNeutral)
-                                    },
+                                    startAction = { CouiRowIcon(setting.icon) },
                                     checked = setting.checked,
-                                    enabled = setting.enabled,
                                     onCheckedChange = setting.onCheckedChange,
                                 )
                             }

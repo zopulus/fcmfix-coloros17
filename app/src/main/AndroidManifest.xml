@@ -9,7 +9,6 @@
         tools:ignore="QueryAllPackagesPermission" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
     <uses-permission android:name="com.catchingnow.icebox.SDK" />
-    <uses-permission android:name="web1n.stopapp.permission.disable_api" />
 
     <application
         android:allowBackup="true"
@@ -54,6 +53,13 @@
             android:name=".ConfigProvider"
             android:authorities="${applicationId}.provider"
             android:exported="true" />
+        <provider
+            android:name="androidx.startup.InitializationProvider"
+            android:authorities="${applicationId}.androidx-startup"
+            tools:node="remove" />
+        <receiver
+            android:name="androidx.profileinstaller.ProfileInstallReceiver"
+            tools:node="remove" />
     </application>
 
 </manifest>

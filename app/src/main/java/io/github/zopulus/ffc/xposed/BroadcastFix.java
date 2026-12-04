@@ -6,7 +6,6 @@ import android.content.Intent;
 import java.lang.reflect.Method;
 import java.util.HashSet;
 import java.util.Set;
-import io.github.zopulus.ffc.libxposed.XC_MethodHook;
 import io.github.zopulus.ffc.libxposed.XposedBridge;
 import io.github.zopulus.ffc.libxposed.XposedHelpers;
 
@@ -57,6 +56,9 @@ public class BroadcastFix extends XposedModule {
             // AMS delegates to BroadcastController; do not install a second entry there.
             if (hookCount > 0) break;
         }
+        if (hookCount == 0) {
+            throw new NoSuchMethodError("ActivityManagerService#broadcastIntentWithFeature");
+        }
         printLog("broadcast entry hooks active: " + hookCount);
     }
 
@@ -97,10 +99,9 @@ public class BroadcastFix extends XposedModule {
         }
 
         if (hookCount == 0) {
-            printLog("broadcastIntentLocked hook 位置查找失败，fcmfix将不会工作。");
-        } else {
-            printLog("broadcastIntentLocked hooks active: " + hookCount);
+            throw new NoSuchMethodError("BroadcastController#broadcastIntentLocked");
         }
+        printLog("broadcastIntentLocked hooks active: " + hookCount);
     }
 
     /**
@@ -141,70 +142,99 @@ public class BroadcastFix extends XposedModule {
     protected void createBroadcastIntentHooker(int intentIndex, Method method, String stage) {
         printLog("hook target [" + stage + "]: " + describeMethod(method));
         final boolean entry = "entry".equals(stage);
-        XposedBridge.hookMethod(method, new XC_MethodHook() {
-            @Override
-            protected void beforeHookedMethod(MethodHookParam param) {
+        XposedBridge.intercept(method, chain -> {
+            if (!entry && (!FcmTrust.hasActiveScope() || !isBootComplete)) {
+                return chain.proceed();
+            }
+            Runnable scopeCleanup = null;
+            boolean recording = false;
+            long observedAt = 0L;
+            String recordedTarget = null;
+            Intent recordedIntent = null;
+            try {
                 // Mask nested calls if an outer FcmTrust scope is active on this thread.
-                if (entry) {
-                    if (FcmTrust.hasActiveScope()) {
-                        param.addFinallyAction(FcmTrust.enter(null, -1));
-                    }
-                } else if (!FcmTrust.hasActiveScope() || !isBootComplete) {
-                    return;
+                if (entry && FcmTrust.hasActiveScope()) {
+                    scopeCleanup = FcmTrust.enter(null, -1);
                 }
-                try {
-                    Intent intent = param.args[intentIndex] instanceof Intent ? (Intent) param.args[intentIndex] : null;
-                    if (intent == null) return;
+                if (chain.getArg(intentIndex) instanceof Intent intent) {
                     if (entry && OplusGoogleNetworkFix.clearGoogleRestrictBroadcastIfNeeded(intent)) {
-                        return;
-                    }
-                    if (!isBootComplete || !FcmTrust.isDeliveryBroadcast(intent.getAction())) return;
-                    String target = explicitTarget(intent);
-                    if (target == null) return;
-                    if (entry) {
-                        int callerUid = android.os.Binder.getCallingUid();
-                        if (!isGmsUid(callerUid)) {
-                            if (targetIsAllow(target)) {
-                                logOnce("FCM rejected: untrusted sender uid=" + callerUid + ", target=" + target);
+                        if (scopeCleanup == null) return chain.proceed();
+                    } else if (isBootComplete && FcmTrust.isDeliveryBroadcast(intent.getAction())) {
+                        String target = explicitTarget(intent);
+                        if (target != null) {
+                            if (entry) {
+                                int callerUid = android.os.Binder.getCallingUid();
+                                if (!isGmsUid(callerUid)) {
+                                    if (targetIsAllow(target)) {
+                                        logOnce("FCM rejected: untrusted sender uid=" + callerUid + ", target=" + target);
+                                    }
+                                } else {
+                                    if (RECORDING_BROADCAST.get() == null) {
+                                        RECORDING_BROADCAST.set(Boolean.TRUE);
+                                        recording = true;
+                                        observedAt = System.currentTimeMillis();
+                                        recordedTarget = target;
+                                        recordedIntent = intent;
+                                    }
+                                    if (targetIsAllow(target)) {
+                                        Runnable outerCleanup = scopeCleanup;
+                                        Runnable trustCleanup = FcmTrust.enter(target, callerUid);
+                                        scopeCleanup = outerCleanup == null ? trustCleanup : () -> {
+                                            try { trustCleanup.run(); } finally { outerCleanup.run(); }
+                                        };
+                                        printLog("FCM trusted sender: uid=" + callerUid + ", target=" + target, true);
+                                        int targetUid = OplusProxyFix.beginFcmDeliveryWindow(target);
+                                        boolean activationAttempted = false;
+                                        io.github.zopulus.ffc.util.ConfigSnapshot config = currentConfig();
+                                        if (config != null && config.permitsIceBox(target, 0)
+                                                && IceboxUtils.appState(context, target) != IceboxUtils.AppState.ENABLED) {
+                                            activationAttempted = true;
+                                            // Prefer Ice Box SDK when present; fall back to system PM unfreeze for other freezers.
+                                            if (!IceboxUtils.activateFrozenApp(context, target, config.revision)) {
+                                                logOnce("Frozen app activation failed or timed out: " + target);
+                                            }
+                                        }
+                                        // Activation may wait; refresh attribution after that wait.
+                                        if (activationAttempted) OplusProxyFix.unfreeze(target);
+                                        else OplusProxyFix.unfreeze(target, targetUid);
+                                        intent.addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES);
+                                    }
+                                }
+                            } else if (FcmTrust.matches(intent.getAction(), target) && targetIsAllow(target)) {
+                                intent.addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES);
                             }
-                            return;
                         }
-                        if (RECORDING_BROADCAST.get() == null) {
-                            RECORDING_BROADCAST.set(true);
-                            long observedAt = System.currentTimeMillis();
-                            param.addFinallyAction(() -> {
-                                RECORDING_BROADCAST.remove();
-                                PushEventReporter.broadcast(context, target, intent, observedAt,
-                                        param.hasThrowable(), param.getResult());
-                            });
-                        }
-                        if (!targetIsAllow(target)) return;
-                        param.addFinallyAction(FcmTrust.enter(target, callerUid));
-                        printLog("FCM trusted sender: uid=" + callerUid + ", target=" + target, true);
-                        int targetUid = OplusProxyFix.beginFcmDeliveryWindow(target);
-                        boolean activationAttempted = false;
-                        io.github.zopulus.ffc.util.ConfigSnapshot config = currentConfig();
-                        if (config != null && config.permitsIceBox(target, 0)
-                                && IceboxUtils.appState(context, target) != IceboxUtils.AppState.ENABLED) {
-                            activationAttempted = true;
-                            // Activation uses the module's SDK permission and finishes before dispatch.
-                            // Wait is bounded; no original Binder call is retained or replayed.
-                            if (!IceboxUtils.activateBeforeDelivery(context, target, config.revision)) {
-                                logOnce("Ice Box activation failed or timed out: " + target);
-                            }
-                        }
-                        // Activation may wait; refresh attribution after that wait.
-                        if (activationAttempted) OplusProxyFix.unfreeze(target);
-                        else OplusProxyFix.unfreeze(target, targetUid);
-                    } else if (!FcmTrust.matches(intent.getAction(), target) || !targetIsAllow(target)) {
-                        return;
                     }
-                    intent.addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES);
-                    // Framework AppOps arguments are deliberately left untouched.
-                } catch (Throwable error) {
-                    // Keep the failure mask until the original invocation has finished.
-                    param.addFinallyAction(FcmTrust.enter(null, -1));
-                    logOnce("FCM broadcast hook failed: " + method + ": " + error);
+                }
+            } catch (Throwable error) {
+                // Keep the failure mask until the original invocation has finished.
+                Runnable prevCleanup = scopeCleanup;
+                Runnable maskCleanup = FcmTrust.enter(null, -1);
+                scopeCleanup = prevCleanup == null ? maskCleanup : () -> {
+                    try { maskCleanup.run(); } finally { prevCleanup.run(); }
+                };
+                logOnce("FCM broadcast hook failed: " + method + ": " + error);
+            }
+
+            if (scopeCleanup == null && !recording) {
+                return chain.proceed();
+            }
+            Object result = null;
+            boolean failed = false;
+            try {
+                result = chain.proceed();
+                return result;
+            } catch (Throwable thrown) {
+                failed = true;
+                throw thrown;
+            } finally {
+                if (recording) {
+                    RECORDING_BROADCAST.remove();
+                    PushEventReporter.broadcast(context, recordedTarget, recordedIntent,
+                            observedAt, failed, result);
+                }
+                if (scopeCleanup != null) {
+                    try { scopeCleanup.run(); } catch (Throwable ignored) {}
                 }
             }
         });

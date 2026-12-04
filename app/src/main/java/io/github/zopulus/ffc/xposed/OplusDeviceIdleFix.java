@@ -1,6 +1,5 @@
 package io.github.zopulus.ffc.xposed;
 
-import io.github.zopulus.ffc.libxposed.XC_MethodHook;
 import io.github.zopulus.ffc.libxposed.XposedBridge;
 import io.github.zopulus.ffc.libxposed.XposedHelpers;
 
@@ -37,25 +36,23 @@ public class OplusDeviceIdleFix extends XposedModule {
                 type, wakeup, operation, listenerTag, statsTag}) field.setAccessible(true);
         final Method makeTag = XposedHelpers.findMethodExact(
                 alarmClass, "makeTag", android.app.PendingIntent.class, String.class, int.class);
-        XposedHelpers.findAndHookMethod(restrictClass, "updateGoogleAlarmTypeAndTag",
-                alarmClass, new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
-                        Object alarm = param.args[0];
-                        if (alarm != null && wakeup.getBoolean(alarm)) {
-                            int currentType = type.getInt(alarm);
-                            // Restore only an alarm originally requested as a wakeup alarm.
-                            if (currentType == 1 || currentType == 3) {
-                                int restoredType = currentType - 1;
-                                Object restoredTag = makeTag.invoke(null, operation.get(alarm),
-                                        listenerTag.get(alarm), restoredType);
-                                type.setInt(alarm, restoredType);
-                                statsTag.set(alarm, restoredTag);
-                            }
-                        }
-                        param.setResult(null);
-                    }
-                });
+        Method updateAlarm = XposedHelpers.findMethodExact(
+                restrictClass, "updateGoogleAlarmTypeAndTag", alarmClass);
+        XposedBridge.hookBefore(updateAlarm, chain -> {
+            Object alarm = chain.getArg(0);
+            if (alarm != null && wakeup.getBoolean(alarm)) {
+                int currentType = type.getInt(alarm);
+                // Restore only an alarm originally requested as a wakeup alarm.
+                if (currentType == 1 || currentType == 3) {
+                    int restoredType = currentType - 1;
+                    Object restoredTag = makeTag.invoke(null, operation.get(alarm),
+                            listenerTag.get(alarm), restoredType);
+                    type.setInt(alarm, restoredType);
+                    statsTag.set(alarm, restoredTag);
+                }
+            }
+            return null;
+        });
         printLog("Oplus Google wakeup alarm protection active (always enabled)");
     }
 
@@ -66,20 +63,25 @@ public class OplusDeviceIdleFix extends XposedModule {
         final java.lang.reflect.Field wakeup = alarmClass.getDeclaredField("wakeup");
         packageName.setAccessible(true);
         wakeup.setAccessible(true);
-        XposedHelpers.findAndHookMethod("com.android.server.alarm.OplusDeepSleepHelper", classLoader,
-                "filterDeepSleepAlarm", alarmClass, new XC_MethodHook() {
-                    @Override protected void afterHookedMethod(MethodHookParam param) {
-                        if (param.hasThrowable() || !Boolean.TRUE.equals(param.getResult()) || param.args[0] == null) return;
-                        try {
-                            Object alarm = param.args[0];
-                            Object name = packageName.get(alarm);
-                            if (wakeup.getBoolean(alarm) && ColorOs17Compat.WHITELIST_PACKAGES.contains(name)) {
-                                param.setResult(false);
-                                printLog("Oplus deep-sleep wakeup alarm released: " + name, true);
-                            }
-                        } catch (Throwable e) { logOnce("Unsupported deep-sleep alarm: " + e); }
-                    }
-                });
+        Method filterDeepSleep = XposedHelpers.findMethodExact(
+                XposedHelpers.findClass("com.android.server.alarm.OplusDeepSleepHelper", classLoader),
+                "filterDeepSleepAlarm", alarmClass);
+        XposedBridge.intercept(filterDeepSleep, chain -> {
+            Object result = chain.proceed();
+            if (!Boolean.TRUE.equals(result)) return result;
+            Object alarm = chain.getArg(0);
+            if (alarm == null) return result;
+            try {
+                Object name = packageName.get(alarm);
+                if (wakeup.getBoolean(alarm) && ColorOs17Compat.WHITELIST_PACKAGES.contains(name)) {
+                    printLog("Oplus deep-sleep wakeup alarm released: " + name, true);
+                    return Boolean.FALSE;
+                }
+            } catch (Throwable e) {
+                logOnce("Unsupported deep-sleep alarm: " + e);
+            }
+            return result;
+        });
         printLog("Oplus deep-sleep wakeup alarm protection active (always enabled)");
     }
 
@@ -95,32 +97,32 @@ public class OplusDeviceIdleFix extends XposedModule {
         for (Method method : helperClass.getDeclaredMethods()) {
             if ("getNewWhiteList".equals(method.getName()) || "whiteListChangedHandle".equals(method.getName())) {
                 final boolean before = "whiteListChangedHandle".equals(method.getName());
-                XposedBridge.hookMethod(method, new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam param) {
-                        if (before) restoreGoogleEntries(findListArgument(param.args));
-                    }
-                    @Override
-                    protected void afterHookedMethod(MethodHookParam param) {
-                        if (before || param.hasThrowable()) return;
-                        List<String> whiteList = findListArgument(param.args);
-                        if (whiteList == null && param.getResult() instanceof List) {
-                            whiteList = (List<String>) param.getResult();
+                if (before) {
+                    XposedBridge.hookBefore(method, chain -> {
+                        restoreGoogleEntries(findListArgument(chain.getArgs()));
+                        return XposedBridge.PROCEED;
+                    });
+                } else {
+                    XposedBridge.intercept(method, chain -> {
+                        Object result = chain.proceed();
+                        try {
+                            List<String> whiteList = findListArgument(chain.getArgs());
+                            if (whiteList == null && result instanceof List) {
+                                whiteList = (List<String>) result;
+                            }
+                            restoreGoogleEntries(whiteList);
+                        } catch (Throwable error) {
+                            logOnce("Doze whitelist restoration failed: " + error);
                         }
-                        restoreGoogleEntries(whiteList);
-                    }
-                });
+                        return result;
+                    });
+                }
                 whitelistHooks++;
                 if (before) boundaryHooks++;
                 printLog("Oplus Doze whitelist hook active: " + describeMethod(method));
             } else if ("getGoogleRestrictSwitch".equals(method.getName())
                     && isBooleanType(method.getReturnType())) {
-                XposedBridge.hookMethod(method, new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam param) {
-                        param.setResult(false);
-                    }
-                });
+                XposedBridge.hookBefore(method, chain -> Boolean.FALSE);
                 restrictSwitchHooks++;
                 printLog("Oplus Doze Google restriction hook active: " + describeMethod(method));
             }
@@ -138,8 +140,9 @@ public class OplusDeviceIdleFix extends XposedModule {
     }
 
     @SuppressWarnings("unchecked")
-    private List<String> findListArgument(Object[] args) {
-        for (Object arg : args) {
+    private List<String> findListArgument(List<Object> args) {
+        for (int i = 0, n = args.size(); i < n; i++) {
+            Object arg = args.get(i);
             if (arg instanceof List) return (List<String>) arg;
         }
         return null;

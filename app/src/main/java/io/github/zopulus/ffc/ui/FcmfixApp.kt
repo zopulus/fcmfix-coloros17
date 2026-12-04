@@ -1,8 +1,5 @@
 package io.github.zopulus.ffc.ui
 
-import android.os.Build
-import android.system.Os
-import android.system.OsConstants
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -58,6 +55,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.DropdownMenuPopup
 import androidx.compose.material3.DropdownMenuGroup
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.SelectableDropdownMenuItem
 import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.TwoRowsTopAppBar
@@ -127,27 +125,46 @@ internal fun FcmfixApp(
     onLauncherIconHiddenChange: (Boolean) -> Unit,
     onOpenDiagnostics: () -> Unit,
     onOpenProject: () -> Unit,
-    onReloadApps: () -> Unit
+    onReloadApps: () -> Unit,
+    onReconnectFcm: () -> Unit,
+    onClearStatistics: () -> Unit,
 ) {
-    val pagerState = key(MainTab.entries.size) {
-        rememberPagerState(initialPage = initialTab.ordinal, pageCount = { MainTab.entries.size })
-    }
+    val pagerState = rememberPagerState(initialPage = initialTab.ordinal, pageCount = { MainTab.entries.size })
     val coroutineScope = rememberCoroutineScope()
-    val selectedTab = MainTab.entries[pagerState.currentPage]
     LaunchedEffect(pagerState.settledPage) { onTabChange(MainTab.entries[pagerState.settledPage]) }
     var appFilter by rememberSaveable { mutableStateOf(AppFilter.ALL) }
+    var confirmClearStats by rememberSaveable { mutableStateOf(false) }
     val appListSession = remember(pagerState.settledPage) { AppListSession() }
+    val allowedFcmCount = rememberAllowedCount(apps, state.config.allowedPackages)
     val onAppConfigChange: (FcmfixConfig) -> Unit = {
         appListSession.onUserEdit()
         onConfigChange(it)
     }
     val haptics = LocalHapticFeedback.current
 
+    if (confirmClearStats) {
+        AlertDialog(
+            onDismissRequest = { confirmClearStats = false },
+            title = { Text(stringResource(R.string.stats_clear_confirm)) },
+            text = { Text(stringResource(R.string.stats_clear_confirm_hint)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmClearStats = false
+                    onClearStatistics()
+                }) { Text(stringResource(R.string.action_clear)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClearStats = false }) { Text(stringResource(R.string.action_cancel)) }
+            },
+        )
+    }
+
     Scaffold(
         contentWindowInsets = WindowInsets.safeDrawing.only(
             WindowInsetsSides.Horizontal
         ),
         bottomBar = {
+            val selectedTab = MainTab.entries[pagerState.currentPage]
             ShortNavigationBar(
                 containerColor = MaterialTheme.colorScheme.surfaceContainer,
                 windowInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout).only(
@@ -243,14 +260,20 @@ internal fun FcmfixApp(
                     windowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
                     scrollBehavior = pageScrollBehavior,
                     actions = {
-                        if (MainTab.entries[page] == MainTab.APPS) {
-                            AppListActions(
+                        when (MainTab.entries[page]) {
+                            MainTab.STATISTICS -> StatisticsActions(
+                                hasEvents = statistics.events.isNotEmpty(),
+                                onRequestClear = { confirmClearStats = true },
+                            )
+                            MainTab.APPS -> AppListActions(
                                 state = state,
                                 apps = apps,
+                                allowedFcmCount = allowedFcmCount,
                                 selectedFilter = appFilter,
                                 onFilterChange = { appFilter = it },
                                 onConfigChange = onAppConfigChange
                             )
+                            else -> {}
                         }
                     }
                 )
@@ -260,6 +283,7 @@ internal fun FcmfixApp(
                     modifier = pageModifier,
                     state = state,
                     apps = apps,
+                    allowedFcmCount = allowedFcmCount,
                     statistics = statistics,
                     versionName = versionName,
                     onOpenStatistics = {
@@ -269,8 +293,19 @@ internal fun FcmfixApp(
                     onOpenDiagnostics = onOpenDiagnostics,
                     onOpenProject = onOpenProject
                 )
-                MainTab.STATISTICS -> StatisticsPage(statistics, apps, style, statisticsSelection) { content ->
-                    LazyColumn(modifier = pageModifier, contentPadding = PaddingValues(bottom = 16.dp), content = content)
+                MainTab.STATISTICS -> StatisticsPage(
+                    snapshot = statistics,
+                    apps = apps,
+                    style = style,
+                    connectionSelection = statisticsSelection,
+                    onReconnect = onReconnectFcm,
+                ) { content ->
+                    LazyColumn(
+                        modifier = pageModifier,
+                        contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                        content = content,
+                    )
                 }
                 MainTab.APPS -> AppsScreen(
                     modifier = pageModifier,
@@ -278,6 +313,7 @@ internal fun FcmfixApp(
                     selectedFilter = appFilter,
                     state = state,
                     apps = apps,
+                    allowedFcmCount = allowedFcmCount,
                     onConfigChange = onAppConfigChange,
                     onReloadApps = onReloadApps
                 )
@@ -301,6 +337,7 @@ private fun HomeScreen(
     modifier: Modifier,
     state: FcmfixUiState,
     apps: List<InstalledApp>,
+    allowedFcmCount: Int,
     statistics: StatisticsSnapshot,
     versionName: String,
     onOpenApps: () -> Unit,
@@ -308,8 +345,19 @@ private fun HomeScreen(
     onOpenDiagnostics: () -> Unit,
     onOpenProject: () -> Unit
 ) {
-    val allowedFcmCount = apps.count { it.packageName in state.config.allowedPackages }
-
+    var showHookDetails by rememberSaveable { mutableStateOf(false) }
+    if (showHookDetails && state.failedHooks.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { showHookDetails = false },
+            title = { Text(stringResource(R.string.home_hook_dialog_title)) },
+            text = { Text(state.failedHooks.joinToString("\n")) },
+            confirmButton = {
+                TextButton(onClick = { showHookDetails = false }) {
+                    Text(stringResource(R.string.action_close))
+                }
+            },
+        )
+    }
     Column(
         modifier = modifier
             .verticalScroll(rememberScrollState())
@@ -317,6 +365,12 @@ private fun HomeScreen(
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         HomeStatusCard(connected = state.xposedConnected, versionName = versionName)
+        if (state.xposedConnected && state.failedHooks.isNotEmpty()) {
+            HookDegradedCard(
+                count = state.failedHooks.size,
+                onShowDetails = { showHookDetails = true },
+            )
+        }
         SystemInfoCard()
         SegmentedInfoList(
             items = listOf(
@@ -420,20 +474,11 @@ private fun HomeStatusCard(connected: Boolean, versionName: String) {
 
 @Composable
 private fun SystemInfoCard() {
-    val unknown = stringResource(R.string.home_unknown)
-    val manufacturer = Build.MANUFACTURER.orEmpty().trim()
-    val model = Build.MODEL.orEmpty().trim()
-    val device = if (model.startsWith(manufacturer, ignoreCase = true)) model
-        else listOf(manufacturer, model).filter(String::isNotBlank).joinToString(" ")
-    val abi = Build.SUPPORTED_ABIS.firstOrNull() ?: unknown
-    val pageSize = remember { runCatching { Os.sysconf(OsConstants._SC_PAGESIZE) }.getOrNull() }
-    val architecture = if (pageSize != null && pageSize > 0) {
-        stringResource(R.string.home_abi_page_size, abi, pageSize / 1024)
-    } else abi
+    val sys = rememberSystemSummary()
     val systemInfo = listOf(
-        stringResource(R.string.home_system) to stringResource(R.string.home_android_version, Build.VERSION.RELEASE, Build.VERSION.SDK_INT),
-        stringResource(R.string.home_device) to device.ifBlank { unknown },
-        stringResource(R.string.home_architecture) to architecture
+        stringResource(R.string.home_system) to sys.systemVersion,
+        stringResource(R.string.home_device) to sys.device,
+        stringResource(R.string.home_architecture) to sys.architecture
     )
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -465,9 +510,43 @@ private data class HomeInfoItem(
     val onClick: () -> Unit
 )
 
+@Composable
+private fun HookDegradedCard(count: Int, onShowDetails: () -> Unit) {
+    val containerColor = MaterialTheme.colorScheme.errorContainer
+    val contentColor = MaterialTheme.colorScheme.onErrorContainer
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = containerColor,
+        contentColor = contentColor,
+        shape = MaterialTheme.shapes.large,
+    ) {
+        ListItem(
+            leadingContent = { Icon(Icons.Outlined.Warning, contentDescription = null) },
+            trailingContent = {
+                TextButton(onClick = onShowDetails) {
+                    Text(stringResource(R.string.home_hook_details), color = contentColor)
+                }
+            },
+            verticalAlignment = Alignment.CenterVertically,
+            colors = ListItemDefaults.colors(
+                containerColor = androidx.compose.ui.graphics.Color.Transparent,
+                contentColor = contentColor,
+                leadingContentColor = contentColor,
+                trailingContentColor = contentColor,
+            ),
+            content = {
+                Text(
+                    stringResource(R.string.home_hook_degraded, count),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+        )
+    }
+}
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun expressiveSegmentedColors(): ListItemColors = ListItemDefaults.segmentedColors(
+internal fun expressiveSegmentedColors(): ListItemColors = ListItemDefaults.segmentedColors(
     containerColor = MaterialTheme.colorScheme.surfaceBright,
     disabledContainerColor = MaterialTheme.colorScheme.surfaceBright,
     supportingContentColor = MaterialTheme.colorScheme.onSurfaceVariant
@@ -506,17 +585,56 @@ private fun SegmentedInfoList(items: List<HomeInfoItem>) {
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun StatisticsActions(
+    hasEvents: Boolean,
+    onRequestClear: () -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val haptics = LocalHapticFeedback.current
+    Box {
+        IconButton(onClick = {
+            haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
+            expanded = true
+        }) {
+            Icon(
+                ImageVector.vectorResource(R.drawable.ic_more_vert),
+                contentDescription = stringResource(R.string.stats_options),
+            )
+        }
+        DropdownMenuPopup(expanded = expanded, onDismissRequest = { expanded = false }) {
+            DropdownMenuGroup(
+                shapes = MenuDefaults.groupShape(index = 0, count = 1),
+                modifier = Modifier.width(200.dp),
+            ) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.stats_clear)) },
+                    shape = MenuDefaults.itemShape(index = 0, count = 1).shape,
+                    enabled = hasEvents,
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
+                        expanded = false
+                        onRequestClear()
+                    },
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun AppListActions(
     state: FcmfixUiState,
     apps: List<InstalledApp>,
+    allowedFcmCount: Int,
     selectedFilter: AppFilter,
     onFilterChange: (AppFilter) -> Unit,
     onConfigChange: (FcmfixConfig) -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
     val haptics = LocalHapticFeedback.current
-    val allAllowed = apps.isNotEmpty() && apps.all { it.packageName in state.config.allowedPackages }
+    val allAllowed = apps.isNotEmpty() && allowedFcmCount == apps.size
     Box {
         IconButton(onClick = {
             haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
@@ -575,12 +693,12 @@ private fun AppsScreen(
     selectedFilter: AppFilter,
     state: FcmfixUiState,
     apps: List<InstalledApp>,
+    allowedFcmCount: Int,
     onConfigChange: (FcmfixConfig) -> Unit,
     onReloadApps: () -> Unit
 ) {
     var query by rememberSaveable { mutableStateOf("") }
     val allowed = state.config.allowedPackages
-    val allowedFcmCount = apps.count { it.packageName in allowed }
     val filtered = visibleApps(apps, session, allowed, selectedFilter)
     val visibleApps = remember(filtered, query) { filtered.searchApps(query) }
 
@@ -856,17 +974,14 @@ private fun SettingsSection(title: String, content: @Composable () -> Unit) {
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun SettingRow(item: SettingEntry, index: Int, count: Int, modifier: Modifier = Modifier) {
+private fun SettingRow(item: SettingEntry, index: Int, count: Int) {
     val interactionSource = remember { MutableInteractionSource() }
     val haptics = LocalHapticFeedback.current
     SegmentedListItem(
         verticalAlignment = Alignment.CenterVertically,
-        modifier = modifier,
         onClick = {
-            if (item.enabled) {
-                haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
-                item.onCheckedChange(!item.checked)
-            }
+            haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
+            item.onCheckedChange(!item.checked)
         },
         shapes = ListItemDefaults.segmentedShapes(index, count),
         interactionSource = interactionSource,
@@ -875,15 +990,15 @@ private fun SettingRow(item: SettingEntry, index: Int, count: Int, modifier: Mod
             Icon(
                 ImageVector.vectorResource(item.icon),
                 contentDescription = null,
-                tint = if (item.enabled) MaterialTheme.colorScheme.onSurfaceVariant
-                    else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
             )
         },
-        supportingContent = { Text(stringResource(item.summary), color = if (item.enabled) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)) },
+        supportingContent = {
+            Text(stringResource(item.summary), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        },
         trailingContent = {
             Switch(
                 checked = item.checked,
-                enabled = item.enabled,
                 onCheckedChange = null,
                 interactionSource = interactionSource,
                 thumbContent = {
@@ -895,6 +1010,6 @@ private fun SettingRow(item: SettingEntry, index: Int, count: Int, modifier: Mod
                 }
             )
         },
-        content = { Text(stringResource(item.title), color = if (item.enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)) }
+        content = { Text(stringResource(item.title), color = MaterialTheme.colorScheme.onSurface) }
     )
 }

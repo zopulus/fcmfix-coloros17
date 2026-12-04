@@ -39,6 +39,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import io.github.zopulus.ffc.stats.PushEventStore
 import io.github.zopulus.ffc.stats.StatisticsSnapshot
 import io.github.zopulus.ffc.stats.observePushStatistics
 import io.github.zopulus.ffc.ui.AppListRefresh
@@ -46,7 +47,6 @@ import io.github.zopulus.ffc.ui.FcmfixInterface
 import io.github.zopulus.ffc.ui.InterfaceStyle
 import io.github.zopulus.ffc.ui.MainTab
 import io.github.zopulus.ffc.util.IceboxUtils
-import io.github.libxposed.service.XposedService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -78,6 +78,7 @@ data class InstalledApp(
 data class FcmfixUiState(
     val config: FcmfixConfig = FcmfixConfig(),
     val xposedConnected: Boolean = false,
+    val failedHooks: List<String> = emptyList(),
     val appsLoading: Boolean = true,
     val appsLoadFailed: Boolean = false
 )
@@ -89,8 +90,8 @@ private object ConfigMemory {
     var initialized = false
     // Accessed only by the serial configuration writer.
     var lastReloadRevision = -1L
-    var lastReloadService: XposedService? = null
     val configRefreshQueued = AtomicBoolean()
+    val serviceConnectedPending = AtomicBoolean()
     val mainHandler = Handler(Looper.getMainLooper())
     val state = androidx.compose.runtime.mutableStateOf(FcmfixUiState())
     val installedApps = androidx.compose.runtime.mutableStateOf<List<InstalledApp>>(emptyList())
@@ -102,7 +103,7 @@ private object ConfigMemory {
 
 class MainActivity : ComponentActivity() {
     private val configObserver = object : ContentObserver(ConfigMemory.mainHandler) {
-        override fun onChange(selfChange: Boolean) { loadConfigFromAvailableSource(applicationContext) }
+        override fun onChange(selfChange: Boolean) { synchronizeConfig(applicationContext) }
     }
     private var latestRevision: Long
         get() = ConfigMemory.latestRevision
@@ -113,6 +114,7 @@ class MainActivity : ComponentActivity() {
     private val uiState = ConfigMemory.state
     private val installedApps = ConfigMemory.installedApps
     private var appsLoadingJob: Job? = null
+    private var reconnectRefreshJob: Job? = null
     private val appListRefresh = ConfigMemory.appListRefresh
     private var packageChangesRegistered = false
     private val packageChangeReceiver = object : BroadcastReceiver() {
@@ -122,7 +124,9 @@ class MainActivity : ComponentActivity() {
                 && intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)
             ) return
 
-            appListRefresh.invalidate(intent.data?.schemeSpecificPart)
+            val changedPkg = intent.data?.schemeSpecificPart
+            IceboxUtils.onPackageChanged(changedPkg)
+            appListRefresh.invalidate(changedPkg)
             if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) loadInstalledApps()
         }
     }
@@ -133,8 +137,6 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        launcherIconHidden.value = packageManager.getComponentEnabledSetting(launcherAliasComponent) ==
-            PackageManager.COMPONENT_ENABLED_STATE_DISABLED
         enableEdgeToEdge()
         window.isNavigationBarContrastEnforced = false
         if (!ConfigMemory.initialized) {
@@ -147,9 +149,16 @@ class MainActivity : ComponentActivity() {
         ModuleService.bindXposedService(this)
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                ModuleService.connection.collect { service ->
-                    uiState.value = uiState.value.copy(xposedConnected = service != null)
-                    loadConfigFromAvailableSource(applicationContext)
+                launch {
+                    ModuleService.connection.collect { service ->
+                        uiState.value = uiState.value.copy(xposedConnected = service != null)
+                        if (service != null) synchronizeConfig(applicationContext)
+                    }
+                }
+                launch {
+                    ModuleService.failedHooks.collect { failures ->
+                        uiState.value = uiState.value.copy(failedHooks = failures)
+                    }
                 }
             }
         }
@@ -196,7 +205,9 @@ class MainActivity : ComponentActivity() {
                 onLauncherIconHiddenChange = ::setLauncherIconHidden,
                 onOpenDiagnostics = ::openGmsDiagnostics,
                 onOpenProject = ::openProjectPage,
-                onReloadApps = { loadInstalledApps(forceRefresh = true) }
+                onReloadApps = { loadInstalledApps(forceRefresh = true) },
+                onReconnectFcm = ::reconnectFcm,
+                onClearStatistics = ::clearStatistics,
             )
         }
     }
@@ -224,9 +235,31 @@ class MainActivity : ComponentActivity() {
             val delta = packageManager.getChangedPackages(lastSeq)
             if (delta != null) {
                 ConfigMemory.lastChangedSequence = delta.sequenceNumber
-                delta.packageNames.forEach(appListRefresh::invalidate)
+                delta.packageNames.forEach { pkg ->
+                    IceboxUtils.onPackageChanged(pkg)
+                    appListRefresh.invalidate(pkg)
+                }
             }
-        }.onFailure { appListRefresh.invalidate() }
+        }.onFailure {
+            IceboxUtils.onPackageChanged(null)
+            appListRefresh.invalidate()
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
+            && !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+        ) {
+            appsLoadingJob?.cancel()
+            appsLoadingJob = null
+            if (installedApps.value.isNotEmpty()) {
+                installedApps.value = emptyList()
+                uiState.value = uiState.value.copy(appsLoading = true)
+                appListRefresh.invalidate()
+            }
+        }
     }
 
     private fun registerPackageChanges() {
@@ -268,6 +301,7 @@ class MainActivity : ComponentActivity() {
 
     private fun requestIceBoxPermissionIfNeeded() {
         try {
+            if (!IceboxUtils.isIceBoxInstalled(this)) return
             if (ContextCompat.checkSelfPermission(this, IceboxUtils.SDK_PERMISSION)
                 != PackageManager.PERMISSION_GRANTED
             ) {
@@ -327,7 +361,7 @@ class MainActivity : ComponentActivity() {
                     Toast.makeText(appContext, "设置保存失败，请重试", Toast.LENGTH_SHORT).show()
                     if (generation == ConfigMemory.editGeneration) {
                         ConfigMemory.state.value = ConfigMemory.state.value.copy(config = previous)
-                        loadConfigFromAvailableSource(appContext)
+                        synchronizeConfig(appContext)
                     }
                 }
             } else {
@@ -365,13 +399,15 @@ class MainActivity : ComponentActivity() {
             installEvents = snapshot.installEvents.toSet()
         )
 
-        private fun loadConfigFromAvailableSource(appContext: Context) {
+        internal fun synchronizeConfig(appContext: Context, notifyServiceConnected: Boolean = false) {
+            if (notifyServiceConnected) ConfigMemory.serviceConnectedPending.set(true)
             if (!ConfigMemory.configRefreshQueued.compareAndSet(false, true)) return
             val generation = ConfigMemory.editGeneration
             val local = localStore(appContext)
             ConfigSaveQueue.submit {
                 // Coalesce waiting reads, but allow a new refresh once this read starts.
                 ConfigMemory.configRefreshQueued.set(false)
+                val serviceConnected = ConfigMemory.serviceConnectedPending.getAndSet(false)
                 try {
                     // Read when this queued task actually executes, after earlier edits finish.
                     val service = ModuleService.connection.value
@@ -381,14 +417,13 @@ class MainActivity : ComponentActivity() {
                     if (saved != null) {
                         val snapshot = ConfigCodec.fromJson(saved)
                         val config = configFromSnapshot(snapshot)
-                        if (snapshot.revision != ConfigMemory.lastReloadRevision
-                            || service !== ConfigMemory.lastReloadService || remote.changed
-                        ) {
+                        if (serviceConnected || remote.changed || snapshot.revision != ConfigMemory.lastReloadRevision) {
                             appContext.sendBroadcast(
-                                Intent(ACTION_UPDATE_CONFIG).addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY)
+                                Intent(ACTION_UPDATE_CONFIG)
+                                    .addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY)
+                                    .apply { if (serviceConnected) putExtra(EXTRA_SERVICE_CONNECTED, true) }
                             )
                             ConfigMemory.lastReloadRevision = snapshot.revision
-                            ConfigMemory.lastReloadService = service
                         }
                         ConfigMemory.mainHandler.post {
                             if (generation == ConfigMemory.editGeneration) {
@@ -396,6 +431,12 @@ class MainActivity : ComponentActivity() {
                                 ConfigMemory.state.value = ConfigMemory.state.value.copy(config = config)
                             }
                         }
+                    } else if (serviceConnected) {
+                        appContext.sendBroadcast(
+                            Intent(ACTION_UPDATE_CONFIG)
+                                .addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY)
+                                .putExtra(EXTRA_SERVICE_CONNECTED, true)
+                        )
                     }
                 } catch (error: Throwable) { Log.w(TAG, "Config synchronization unavailable", error) }
             }
@@ -409,6 +450,7 @@ class MainActivity : ComponentActivity() {
             val json = ConfigFile.read(this)
             val config = configFromJson(json)
             latestRevision = json.optLong("revision", 0)
+            ConfigMemory.lastReloadRevision = latestRevision
             uiState.value = uiState.value.copy(config = config)
         } catch (error: Throwable) {
             Log.i(TAG, "Using default configuration", error)
@@ -454,10 +496,12 @@ class MainActivity : ComponentActivity() {
     @Suppress("DEPRECATION")
     private fun queryInstalledApps(request: AppListRefresh.Request, previous: List<InstalledApp>): List<InstalledApp> {
         val currentLocale = Locale.getDefault()
+        val iconSize = (96 * resources.displayMetrics.density / 2f).toInt().coerceIn(72, 144)
+        val canvas = Canvas()
         val apps = when (request) {
             AppListRefresh.Request.All -> {
                 val seq = runCatching { packageManager.getChangedPackages(0)?.sequenceNumber ?: 0 }.getOrDefault(-1)
-                val scanned = FcmApps.queryInstalledFcmApps(packageManager).values.mapNotNull(::readApp)
+                val scanned = FcmApps.queryInstalledFcmApps(packageManager).values.mapNotNull { readApp(it, iconSize, canvas) }
                 ConfigMemory.lastChangedSequence = seq
                 ConfigMemory.lastLocale = currentLocale
                 scanned
@@ -465,7 +509,9 @@ class MainActivity : ComponentActivity() {
             is AppListRefresh.Request.Changed -> {
                 val updated = previous.filterNot { it.packageName in request.packages }.toMutableList()
                 for (name in request.packages) {
-                    FcmApps.findInstalledFcmApp(packageManager, name)?.let(::readApp)?.let(updated::add)
+                    FcmApps.findInstalledFcmApp(packageManager, name)
+                        ?.let { readApp(it, iconSize, canvas) }
+                        ?.let(updated::add)
                 }
                 runCatching {
                     val lastSeq = ConfigMemory.lastChangedSequence
@@ -480,12 +526,12 @@ class MainActivity : ComponentActivity() {
         return apps.sortedWith(compareBy(collator, InstalledApp::label).thenBy(InstalledApp::packageName))
     }
 
-    private fun readApp(app: ApplicationInfo): InstalledApp? {
+    private fun readApp(app: ApplicationInfo, iconSize: Int, canvas: Canvas): InstalledApp? {
         if (!FcmApps.isEligiblePackage(app.packageName, app.flags)) return null
         return try {
             InstalledApp(
                 app.packageName, app.loadLabel(packageManager).toString(),
-                drawableToBitmap(app.loadIcon(packageManager)).asImageBitmap()
+                drawableToBitmap(app.loadIcon(packageManager), iconSize, canvas).asImageBitmap()
             )
         } catch (error: RuntimeException) {
             Log.w(TAG, "Skipping ${app.packageName}", error)
@@ -493,12 +539,13 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun drawableToBitmap(drawable: Drawable): Bitmap {
-        val size = (96 * resources.displayMetrics.density / 2f).toInt().coerceIn(72, 144)
+    private fun drawableToBitmap(drawable: Drawable, size: Int, canvas: Canvas): Bitmap {
         val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bitmap)
+        canvas.setBitmap(bitmap)
         drawable.setBounds(0, 0, size, size)
         drawable.draw(canvas)
+        canvas.setBitmap(null)
+        bitmap.prepareToDraw()
         return bitmap
     }
 
@@ -517,6 +564,60 @@ class MainActivity : ComponentActivity() {
             Toast.makeText(this, "无法打开 Google Play 服务诊断页面", Toast.LENGTH_SHORT).show()
             Log.w(TAG, "GMS diagnostics activity unavailable", error)
         }
+    }
+
+    private fun reconnectFcm() {
+        val appContext = applicationContext
+        appContext.sendOrderedBroadcast(
+            Intent(ACTION_RECONNECT_FCM).addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY),
+            "$packageName.permission.CONFIG",
+            object : BroadcastReceiver() {
+                override fun onReceive(context: Context, intent: Intent) {
+                    if (resultCode == RESULT_OK) return
+                    // Fallback when APK was updated without rebooting yet.
+                    for (action in arrayOf(
+                        "com.google.android.intent.action.GCM_RECONNECT",
+                        "com.google.android.gms.gcm.ACTION_HEARTBEAT_NOW",
+                    )) {
+                        runCatching {
+                            appContext.sendBroadcast(
+                                Intent(action)
+                                    .setPackage("com.google.android.gms")
+                                    .addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY)
+                            )
+                        }
+                    }
+                    reconnectRefreshJob?.cancel()
+                    reconnectRefreshJob = lifecycleScope.launch {
+                        delay(800L)
+                        appContext.sendBroadcast(
+                            Intent(ACTION_REFRESH_STATISTICS).addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY)
+                        )
+                        delay(2_200L)
+                        appContext.sendBroadcast(
+                            Intent(ACTION_REFRESH_STATISTICS).addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY)
+                        )
+                    }
+                }
+            },
+            ConfigMemory.mainHandler,
+            RESULT_CANCELED,
+            null,
+            null,
+        )
+    }
+
+    private fun clearStatistics() {
+        val appContext = applicationContext
+        lifecycleScope.launch(Dispatchers.IO) {
+            PushEventStore.get(appContext).clear()
+            appContext.sendBroadcast(
+                Intent(ACTION_REFRESH_STATISTICS)
+                    .addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY)
+                    .putExtra("resetCache", true)
+            )
+        }
+        Toast.makeText(this, R.string.stats_cleared, Toast.LENGTH_SHORT).show()
     }
 
     private fun openProjectPage() {

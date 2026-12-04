@@ -43,13 +43,12 @@ public final class ConfigPersistence {
 
     private static final String REMOTE_BASE = "pendingRemoteBase";
 
-    /** Record the pre-edit baseline when mutating local storage without an immediate remote write. */
-    public static void recordOfflineBase(JSONObject mutated, JSONObject baselineBeforeEdit) throws Exception {
-        if (mutated == null || baselineBeforeEdit == null || mutated.has(REMOTE_BASE)) return;
-        JSONObject base = new JSONObject(baselineBeforeEdit.toString());
-        base.remove(REMOTE_BASE);
-        base.remove("bootstrapDefaults");
-        mutated.put(REMOTE_BASE, base);
+    /** Record an isolated pre-edit baseline when mutating local storage without an immediate remote write. */
+    public static void recordOfflineBase(JSONObject mutated, JSONObject baselineCopy) throws Exception {
+        if (mutated == null || baselineCopy == null || mutated.has(REMOTE_BASE)) return;
+        baselineCopy.remove(REMOTE_BASE);
+        baselineCopy.remove("bootstrapDefaults");
+        mutated.put(REMOTE_BASE, baselineCopy);
     }
 
     private static JSONObject readRemote(Store remote) throws Exception {
@@ -80,11 +79,6 @@ public final class ConfigPersistence {
         merged.put(REMOTE_BASE, remote);
         merged.put("revision", ConfigEdits.nextRevision(Math.max(local.optLong("revision"), remote.optLong("revision")), now));
         return merged;
-    }
-
-    public static Result save(Store local, Store remote, JSONObject previous, JSONObject requested,
-                              long requestedRevision, long now) throws Exception {
-        return save(local, remote, previous, requested, requestedRevision, now, null);
     }
 
     public static Result save(Store local, Store remote, JSONObject previous, JSONObject requested,

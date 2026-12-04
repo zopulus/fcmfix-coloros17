@@ -64,6 +64,7 @@ public class XposedMain extends io.github.libxposed.api.XposedModule {
             XposedBridge.log("[fcmfix] start hook " + name);
             task.run();
         } catch (Throwable e) {
+            io.github.zopulus.ffc.xposed.HookInstaller.recordFailure(name, e);
             XposedBridge.log("[fcmfix] " + name + " 初始化失败: " + e.getMessage());
         }
     }

@@ -38,8 +38,6 @@ public final class FcmDeliveryWindow {
         return current == null ? null : current.packageName;
     }
 
-    public boolean contains(int uid, long now) { return packageName(uid, now) != null; }
-
     public boolean contains(int uid, String target, long now) {
         return target != null && target.equals(packageName(uid, now));
     }

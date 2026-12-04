@@ -29,6 +29,7 @@ final class PushEventReporter {
     private static final int MAX_REPORTED_CACHE = 512;
     private static final int FLUSH_DELAY_MS = 1000;
     private static final long BACKGROUND_DIAGNOSTICS_INTERVAL_MS = 15 * 60_000L;
+    private static final long OBSERVATION_CHECKPOINT_MS = 30 * 60_000L;
     private static final long DIAGNOSTICS_SETTLE_MS = 3500L;
     private static final long UI_DIAGNOSTICS_COOLDOWN_MS = 2000L;
     private static final long UI_SETTLE_MS = 250L;
@@ -58,10 +59,12 @@ final class PushEventReporter {
     }
 
     private static boolean scheduled;
+    private static boolean pendingUiRefresh;
     private static volatile Context systemContext;
     private static ScheduledFuture<?> diagnosticsFuture;
     private static long diagnosticsDueElapsed = Long.MAX_VALUE;
     private static long lastDiagnostics = -BACKGROUND_DIAGNOSTICS_INTERVAL_MS;
+    private static long lastPersistedObservationAt;
     private static Boolean lastObservedConnection;
 
     private PushEventReporter() {}
@@ -102,8 +105,16 @@ final class PushEventReporter {
                 DIAGNOSTICS_SETTLE_MS);
     }
 
+    static void requestUiRefresh(Context context, boolean resetCache) {
+        synchronized (PushEventReporter.class) {
+            if (resetCache) clearDiagnosticCache();
+            pendingUiRefresh = true;
+            scheduleDiagnostics(context, UI_DIAGNOSTICS_COOLDOWN_MS, UI_SETTLE_MS);
+        }
+    }
+
     static void requestUiRefresh(Context context) {
-        scheduleDiagnostics(context, UI_DIAGNOSTICS_COOLDOWN_MS, UI_SETTLE_MS);
+        requestUiRefresh(context, false);
     }
 
     private static synchronized void scheduleDiagnostics(Context context, long minIntervalMs, long settleMs) {
@@ -122,22 +133,28 @@ final class PushEventReporter {
     }
 
     private static void readDiagnostics() {
+        final boolean uiRefresh;
         synchronized (PushEventReporter.class) {
             diagnosticsFuture = null;
             diagnosticsDueElapsed = Long.MAX_VALUE;
             lastDiagnostics = SystemClock.elapsedRealtime();
+            uiRefresh = pendingUiRefresh;
+            pendingUiRefresh = false;
         }
         String dump = GmsBroadcastDump.read();
         int complete = dump.lastIndexOf('\n');
-        if (complete < 0) return;
+        if (complete < 0) {
+            if (uiRefresh) sendLinkStatusOnly(0L, 0);
+            return;
+        }
         long now = System.currentTimeMillis();
         long bootAt = now - SystemClock.elapsedRealtime();
         long since = Math.max(bootAt - 2000L, now - PushEvent.HISTORY_MS);
-        String log = dump.substring(0, complete);
-        ZoneId zone = ZoneId.systemDefault();
+        GmsBroadcastDiagnostics.Snapshot parsed =
+                GmsBroadcastDiagnostics.parse(dump, complete, since, now, ZoneId.systemDefault());
 
-        ListOfEvents batch = new ListOfEvents();
-        for (GmsBroadcastDiagnostics.Delivery delivery : GmsBroadcastDiagnostics.read(log, since, now, zone)) {
+        ArrayList<Event> batch = new ArrayList<>();
+        for (GmsBroadcastDiagnostics.Delivery delivery : parsed.deliveries()) {
             int outcome = delivery.successful() ? 1 : -1;
             long signature = ((long) (outcome + 2) << 32) | (delivery.broadcastMillis() & 0xFFFFFFFFL);
             String cacheKey = "d:" + delivery.app() + "\n" + delivery.messageId();
@@ -146,44 +163,57 @@ final class PushEventReporter {
                         delivery.messageId(), outcome, delivery.broadcastMillis(), true));
             }
         }
-        GmsBroadcastDiagnostics.Connections connections = GmsBroadcastDiagnostics.connections(log, since, now, zone);
-        if (connections.connectedAtObservation() != null || !connections.transitions().isEmpty()) {
+        if (parsed.connectedAtObservation() != null || !parsed.transitions().isEmpty()) {
             Long prevBoot = peekReportedDiagnostic("b:connection-boundary");
             if (prevBoot == null || Math.abs(prevBoot - bootAt) > 2000L) {
                 markReportedDiagnostic("b:connection-boundary", bootAt);
                 batch.add(new Event(bootAt, PushEvent.CONNECTION_BOUNDARY, null, "connection-boundary", 0, -1, true));
             }
         }
-        for (GmsBroadcastDiagnostics.Connection transition : connections.transitions()) {
+        for (GmsBroadcastDiagnostics.Connection transition : parsed.transitions()) {
             int kind = transition.connected() ? PushEvent.CONNECTION_ESTABLISHED : PushEvent.CONNECTION_CLOSED;
             String key = "connection-" + kind + "-" + transition.time();
             if (shouldReportDiagnostic("c:" + key, transition.time())) {
                 batch.add(new Event(transition.time(), kind, null, key, 0, -1, true));
             }
         }
-        Boolean connected = connections.connectedAtObservation();
+        Boolean connected = parsed.connectedAtObservation();
+        int connState = 0;
         if (connected != null) {
-            int state = connected ? 1 : -1;
+            connState = connected ? 1 : -1;
+            boolean checkpointDue;
             synchronized (PushEventReporter.class) {
-                if (!connected.equals(lastObservedConnection)) {
-                    batch.add(new Event(now, PushEvent.CONNECTION_OBSERVED, null, "connection-state-" + now, state, -1, true));
+                boolean stateChanged = !connected.equals(lastObservedConnection);
+                if (stateChanged) {
+                    batch.add(new Event(now, PushEvent.CONNECTION_OBSERVED, null, "connection-state-" + now, connState, -1, true));
                     lastObservedConnection = connected;
                 }
+                checkpointDue = stateChanged || !batch.isEmpty()
+                        || lastPersistedObservationAt == 0L
+                        || Math.abs(now - lastPersistedObservationAt) >= OBSERVATION_CHECKPOINT_MS;
+                if (checkpointDue) lastPersistedObservationAt = now;
             }
-            batch.add(new Event(now, PushEvent.CONNECTION_OBSERVED, null, "connection-observation", state, -1, true));
+            if (checkpointDue) {
+                batch.add(new Event(now, PushEvent.CONNECTION_OBSERVED, null, "connection-observation", connState, -1, true));
+            }
         }
-        enqueueDiagnosticsBatch(batch.items);
+        enqueueDiagnosticsBatch(batch, uiRefresh, now, connState);
     }
 
-    private static void enqueueDiagnosticsBatch(ArrayList<Event> items) {
-        if (items.isEmpty() || systemContext == null) return;
+    private static void enqueueDiagnosticsBatch(ArrayList<Event> items, boolean uiRefresh,
+                                                long observedAt, int connState) {
+        if (systemContext == null) return;
+        if (items.isEmpty()) {
+            if (uiRefresh) sendLinkStatusOnly(observedAt, connState);
+            return;
+        }
         synchronized (PushEventReporter.class) {
             for (Event event : items) {
                 if (pending.size() == MAX_PENDING) pending.removeFirst();
                 pending.addLast(event);
             }
         }
-        flush();
+        flushBatch(observedAt, connState);
     }
 
     private static synchronized Long peekReportedDiagnostic(String key) {
@@ -204,14 +234,22 @@ final class PushEventReporter {
     private static synchronized void clearDiagnosticCache() {
         reportedDiagnostics.clear();
         lastObservedConnection = null;
+        lastPersistedObservationAt = 0L;
     }
 
-    private static final class ListOfEvents {
-        final ArrayList<Event> items = new ArrayList<>();
-        void add(Event event) { items.add(event); }
+    private static MessageDigest newSha256() {
+        try {
+            return MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException unavailable) {
+            return null;
+        }
     }
 
     private static void flush() {
+        flushBatch(0L, 0);
+    }
+
+    private static void flushBatch(long observedAt, int connState) {
         ArrayList<Event> events = new ArrayList<>(PushEvent.BATCH_SIZE);
         synchronized (PushEventReporter.class) {
             while (events.size() < PushEvent.BATCH_SIZE && !pending.isEmpty()) events.add(pending.removeFirst());
@@ -219,11 +257,28 @@ final class PushEventReporter {
             if (scheduled) worker.execute(PushEventReporter::flush);
         }
         if (events.isEmpty()) return;
+        MessageDigest digest = newSha256();
         ArrayList<Bundle> batch = new ArrayList<>(events.size());
-        for (Event event : events) batch.add(event.toBundle());
+        for (Event event : events) batch.add(event.toBundle(digest));
         Bundle extras = new Bundle();
         extras.putParcelableArrayList("events", batch);
+        WifiHeartbeatFix.attachLinkStatus(systemContext, extras);
+        if (observedAt > 0L && connState != 0) {
+            extras.putLong("observedAt", observedAt);
+            extras.putInt("connectionState", connState);
+        }
         send(extras, true);
+    }
+
+    private static void sendLinkStatusOnly(long observedAt, int connState) {
+        if (systemContext == null) return;
+        Bundle extras = new Bundle();
+        WifiHeartbeatFix.attachLinkStatus(systemContext, extras);
+        if (observedAt > 0L && connState != 0) {
+            extras.putLong("observedAt", observedAt);
+            extras.putInt("connectionState", connState);
+        }
+        send(extras, false);
     }
 
     private static void send(Bundle extras, boolean retry) {
@@ -243,9 +298,9 @@ final class PushEventReporter {
 
     private record Event(long time, int kind, String app, String messageId, int outcome,
                          long broadcastMillis, boolean diagnostics) {
-        Bundle toBundle() {
+        Bundle toBundle(MessageDigest digest) {
             Bundle event = new Bundle();
-            event.putString("id", eventId());
+            event.putString("id", eventId(digest));
             event.putLong("time", time);
             event.putInt("kind", kind);
             event.putString("app", app);
@@ -255,15 +310,11 @@ final class PushEventReporter {
             return event;
         }
 
-        private String eventId() {
-            if (messageId == null) return UUID.randomUUID().toString();
-            try {
-                String scopedId = bootKey + "\n" + app + "\n" + messageId;
-                byte[] bytes = MessageDigest.getInstance("SHA-256").digest(scopedId.getBytes(StandardCharsets.UTF_8));
-                return HexFormat.of().formatHex(bytes);
-            } catch (NoSuchAlgorithmException unavailable) {
-                return UUID.randomUUID().toString();
-            }
+        private String eventId(MessageDigest digest) {
+            if (messageId == null || digest == null) return UUID.randomUUID().toString();
+            digest.reset();
+            String scopedId = bootKey + "\n" + app + "\n" + messageId;
+            return HexFormat.of().formatHex(digest.digest(scopedId.getBytes(StandardCharsets.UTF_8)));
         }
     }
 }

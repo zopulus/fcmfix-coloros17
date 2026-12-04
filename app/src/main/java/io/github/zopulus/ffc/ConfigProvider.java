@@ -19,13 +19,21 @@ import io.github.zopulus.ffc.util.ProviderConfig;
 
 /** Only the module, system server and the scoped Battery process can read configuration. */
 public class ConfigProvider extends ContentProvider {
+    private volatile int cachedBatteryUid = -1;
+
     @Override public boolean onCreate() {
         ModuleService.INSTANCE.bindXposedService(getContext());
         return true;
     }
     private boolean isBattery(int uid) {
-        try { return getContext().getPackageManager().getPackageUid("com.oplus.battery", 0) == uid; }
-        catch (Exception ignored) { return false; }
+        if (uid < 1000) return false;
+        int cached = cachedBatteryUid;
+        if (cached >= 1000) return cached == uid;
+        try {
+            int resolved = getContext().getPackageManager().getPackageUid("com.oplus.battery", 0);
+            if (resolved >= 1000) cachedBatteryUid = resolved;
+            return resolved == uid;
+        } catch (Exception ignored) { return false; }
     }
     private void requireReader() {
         int uid = Binder.getCallingUid();
@@ -37,11 +45,11 @@ public class ConfigProvider extends ContentProvider {
         MatrixCursor data = new MatrixCursor(new String[]{"key", "value"});
         if (!"/config".equals(uri.getPath())) return data;
         try {
-            org.json.JSONObject local = ConfigFile.read(getContext());
-            ConfigCodec.fromJson(local);
+            String raw = ConfigFile.readRaw(getContext());
+            ConfigCodec.fromJson(new org.json.JSONObject(raw));
             if (ConfigSchema.HOOK_SNAPSHOT.equals(selection)) {
                 // The unmodified file carries the baseline needed to replay offline edits.
-                data.addRow(new Object[]{ConfigSchema.HOOK_SNAPSHOT, local.toString()});
+                data.addRow(new Object[]{ConfigSchema.HOOK_SNAPSHOT, raw});
             }
         } catch (Exception error) { android.util.Log.w("fcmfix", "Config file unavailable", error); }
         return data;
@@ -52,12 +60,19 @@ public class ConfigProvider extends ContentProvider {
             long identity = Binder.clearCallingIdentity();
             try {
                 if (extras != null) {
-                    PushEventStore.get(getContext()).write(extras.getParcelableArrayList("events", Bundle.class));
+                    PushEventStore store = PushEventStore.get(getContext());
+                    store.updateLinkStatus(extras);
+                    store.write(extras.getParcelableArrayList("events", Bundle.class));
                 }
                 return Bundle.EMPTY;
             } finally {
                 Binder.restoreCallingIdentity(identity);
             }
+        }
+        if (ConfigSchema.METHOD_REPORT_HOOK_HEALTH.equals(method)) {
+            requireReader();
+            ModuleService.reportHookHealth(arg, extras == null ? null : extras.getStringArrayList("failedHooks"));
+            return Bundle.EMPTY;
         }
         if ("newAppInstalled".equals(method)) {
             return io.github.zopulus.ffc.util.NewAppInstallStore.handle(getContext(), arg, extras);
@@ -68,7 +83,7 @@ public class ConfigProvider extends ContentProvider {
             Bundle result = new Bundle();
             long deadline = extras == null ? 0 : extras.getLong("deadline", 0);
             long now = android.os.SystemClock.elapsedRealtime();
-            if (!io.github.zopulus.ffc.util.ActivationDeadline.isValid(deadline, now)) return result;
+            if (now < 0 || deadline <= now || deadline - now > 1500) return result;
             long identity = Binder.clearCallingIdentity();
             try {
                 result.putBoolean("enabled", IceboxUtils.activeAppBeforeDeadline(getContext(), arg, deadline, () -> {

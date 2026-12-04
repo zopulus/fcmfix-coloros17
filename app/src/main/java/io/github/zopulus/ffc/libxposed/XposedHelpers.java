@@ -57,7 +57,7 @@ public final class XposedHelpers {
 
     public static Method findMethodExact(Class<?> clazz, String methodName, Class<?>... parameterTypes) {
         MemberCache cache = MEMBERS.get(clazz);
-        MethodKey key = new MethodKey(methodName, List.copyOf(Arrays.asList(parameterTypes)), true);
+        MethodKey key = new MethodKey(methodName, List.of(parameterTypes), true);
         Method cached = cache.methods.get(key);
         if (cached != null) return cached;
         try {
@@ -65,18 +65,6 @@ public final class XposedHelpers {
         } catch (NoSuchMethodException e) {
             throw new NoSuchMethodError(clazz.getName() + "#" + methodName);
         }
-    }
-
-    public static void findAndHookMethod(String className, ClassLoader classLoader,
-                                        String methodName, Object... parameterTypesAndCallback) {
-        findAndHookMethod(findClass(className, classLoader), methodName, parameterTypesAndCallback);
-    }
-
-    public static void findAndHookMethod(Class<?> clazz,
-                                        String methodName, Object... parameterTypesAndCallback) {
-        ParsedHookArgs parsed = parseHookArgs(parameterTypesAndCallback);
-        Method method = findMethodExact(clazz, methodName, parsed.parameterTypes);
-        XposedBridge.hookMethod(method, parsed.callback);
     }
 
     public static Object getObjectField(Object obj, String fieldName) {
@@ -104,23 +92,6 @@ public final class XposedHelpers {
         } catch (Exception e) {
             throw new RuntimeException(e);
         }
-    }
-
-    private static ParsedHookArgs parseHookArgs(Object... parameterTypesAndCallback) {
-        if (parameterTypesAndCallback.length == 0 ||
-                !(parameterTypesAndCallback[parameterTypesAndCallback.length - 1] instanceof XC_MethodHook)) {
-            throw new IllegalArgumentException("Last argument must be XC_MethodHook callback");
-        }
-        XC_MethodHook callback = (XC_MethodHook) parameterTypesAndCallback[parameterTypesAndCallback.length - 1];
-        Class<?>[] parameterTypes = new Class<?>[parameterTypesAndCallback.length - 1];
-        for (int i = 0; i < parameterTypes.length; i++) {
-            Object type = parameterTypesAndCallback[i];
-            if (!(type instanceof Class<?>)) {
-                throw new IllegalArgumentException("Parameter type must be Class at index " + i);
-            }
-            parameterTypes[i] = (Class<?>) type;
-        }
-        return new ParsedHookArgs(parameterTypes, callback);
     }
 
     public static Field findFieldIfExists(Class<?> clazz, String fieldName) {
@@ -213,15 +184,5 @@ public final class XposedHelpers {
         if (cls == short.class) return Short.class;
         if (cls == char.class) return Character.class;
         return cls;
-    }
-
-    private static final class ParsedHookArgs {
-        final Class<?>[] parameterTypes;
-        final XC_MethodHook callback;
-
-        ParsedHookArgs(Class<?>[] parameterTypes, XC_MethodHook callback) {
-            this.parameterTypes = parameterTypes;
-            this.callback = callback;
-        }
     }
 }

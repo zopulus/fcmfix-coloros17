@@ -9,14 +9,25 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider as Md3HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SegmentedListItem
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
@@ -29,11 +40,15 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.vectorResource
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
@@ -53,14 +68,24 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
+import io.github.suqi8.coui.kmp.basic.BasicComponent
 import io.github.suqi8.coui.kmp.basic.ButtonDefaults as CouiButtonDefaults
+import io.github.suqi8.coui.kmp.basic.Card as CouiCard
 import io.github.suqi8.coui.kmp.basic.CardListGroup
+import io.github.suqi8.coui.kmp.basic.HorizontalDivider as CouiHorizontalDivider
+import io.github.suqi8.coui.kmp.basic.Text as CouiText
 import io.github.suqi8.coui.kmp.basic.TextButton as CouiTextButton
+import io.github.suqi8.coui.kmp.layout.DialogButtonBar
+import io.github.suqi8.coui.kmp.layout.DialogButtonBarAction
+import io.github.suqi8.coui.kmp.layout.DialogDefaults
+import io.github.suqi8.coui.kmp.overlay.OverlayDialog
 import io.github.suqi8.coui.kmp.preference.ArrowPreference
+import io.github.suqi8.coui.kmp.preference.PreferenceCategory
+import io.github.suqi8.coui.kmp.preference.PreferenceCategoryDefaults
+import io.github.suqi8.coui.kmp.preference.PreferenceCategoryTitleType
 import io.github.suqi8.coui.kmp.theme.COUITheme
 import io.github.zopulus.ffc.InstalledApp
 import io.github.zopulus.ffc.R
@@ -75,12 +100,15 @@ import io.github.zopulus.ffc.stats.ConnectionSpan
 import io.github.zopulus.ffc.stats.StatisticsSnapshot
 import io.github.zopulus.ffc.stats.chart
 import io.github.zopulus.ffc.stats.compactDuration
-import io.github.zopulus.ffc.stats.connectionHistory
-import io.github.zopulus.ffc.stats.recentApps
-import io.github.zopulus.ffc.stats.pushCount
+import io.github.zopulus.ffc.util.WifiHeartbeatPolicy
+import io.github.zopulus.ffc.xposed.WifiHeartbeatFix
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.text.DateFormat
 import java.text.NumberFormat
-import java.text.SimpleDateFormat
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -93,16 +121,16 @@ private const val DELAY_MAX_MS = 1000
 private val successBlue = Color(0xFF3484FF)
 private val failureGray = Color(0xFF8F929A)
 private val chartLeftGutter = 24.dp
+private val clockFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.ROOT)
+private val preciseClockFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss.SSS", Locale.ROOT)
 
 @Composable
 internal fun statisticsSummary(snapshot: StatisticsSnapshot): String {
     if (snapshot.error) return stringResource(R.string.stats_unavailable)
     if (snapshot.end == 0L) return stringResource(R.string.stats_loading)
-    val summary = remember(snapshot) {
-        snapshot.connectionHistory().current?.let { it.connected to snapshot.pushCount(it) }
-    } ?: return stringResource(R.string.stats_summary_unknown)
-    return stringResource(if (summary.first) R.string.stats_summary_connected
-        else R.string.stats_summary_disconnected, summary.second)
+    val current = snapshot.history.current ?: return stringResource(R.string.stats_summary_unknown)
+    return stringResource(if (current.connected) R.string.stats_summary_connected
+        else R.string.stats_summary_disconnected, snapshot.currentPushCount)
 }
 
 internal fun Modifier.resetStatisticsOnBlankTap(
@@ -126,12 +154,14 @@ private data class ChartColors(
     val bar: Color,
 )
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun StatisticsPage(
     snapshot: StatisticsSnapshot,
     apps: List<InstalledApp>,
     style: InterfaceStyle,
     connectionSelection: MutableState<Long?>,
+    onReconnect: () -> Unit,
     page: @Composable (LazyListScope.() -> Unit) -> Unit,
 ) {
     val colors = if (style == InterfaceStyle.COUI) {
@@ -139,105 +169,470 @@ internal fun StatisticsPage(
         ChartColors(theme.cardBackground, theme.labelPrimary, theme.labelSecondary, theme.primary)
     } else {
         val theme = MaterialTheme.colorScheme
-        ChartColors(theme.surfaceContainerHigh, theme.onSurface, theme.onSurfaceVariant, theme.primary)
+        ChartColors(theme.surfaceBright, theme.onSurface, theme.onSurfaceVariant, theme.primary)
     }
     var selectedConnection by connectionSelection
-    var recentApp by rememberSaveable { mutableStateOf<String?>(null) }
+    var dialogAppPkg by rememberSaveable { mutableStateOf<String?>(null) }
+    var showCouiAppDialog by remember { mutableStateOf(false) }
     var showAll by rememberSaveable { mutableStateOf(false) }
     val context = LocalContext.current
     val time = remember(context) { android.text.format.DateFormat.getTimeFormat(context) }
-    val history = remember(snapshot) { snapshot.connectionHistory() }
+    val history = snapshot.history
     val session = history.displayed(selectedConnection)
     val chart = remember(snapshot, session) {
-        session?.takeIf { it.connected }?.let { snapshot.chart(it) }
+        when {
+            session == null || !session.connected -> null
+            session == history.current -> snapshot.currentChart ?: snapshot.chart(session)
+            else -> snapshot.chart(session)
+        }
     }
-    val recentApps = remember(snapshot) { snapshot.recentApps() }
+    val recentApps = snapshot.recentApps
     val lookup = remember(apps) { apps.associateBy { it.packageName } }
     val available = snapshot.end != 0L && !snapshot.error
+    val openAppDetails: (String) -> Unit = { pkg ->
+        dialogAppPkg = pkg
+        showCouiAppDialog = true
+    }
 
     page {
-        item("statistics") {
-            Column(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
-                    .clip(RoundedCornerShape(24.dp)).background(colors.card).padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                if (available) {
-                    DistributionChart(chart, session, selectedConnection, lookup, colors)
-                    ConnectionTimeline(history, selectedConnection, colors) { selectedConnection = it?.start }
-                } else {
-                    StatText(stringResource(if (snapshot.error) R.string.stats_unavailable else R.string.stats_loading), colors.muted)
+        item(key = "statistics_chart") {
+            val chartBody: @Composable () -> Unit = {
+                Column(
+                    Modifier.fillMaxWidth().padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    if (available) {
+                        val showLatencyAxis = chart != null && session != null
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ChartSectionHeader(
+                                title = stringResource(R.string.stats_chart_distribution),
+                                style = style,
+                                trailing = if (showLatencyAxis) {
+                                    stringResource(R.string.stats_chart_latency_unit)
+                                } else null,
+                            )
+                            DistributionChart(
+                                chart = chart,
+                                session = session,
+                                selectedConnection = selectedConnection,
+                                apps = lookup,
+                                colors = colors,
+                            )
+                        }
+                        ChartSectionDivider(style)
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            ChartSectionHeader(
+                                title = stringResource(R.string.stats_connection_history),
+                                style = style,
+                            )
+                            ConnectionTimeline(history, selectedConnection, colors) { selectedConnection = it?.start }
+                        }
+                    } else {
+                        StatText(
+                            stringResource(if (snapshot.error) R.string.stats_unavailable else R.string.stats_loading),
+                            colors.muted,
+                        )
+                    }
                 }
+            }
+            if (style == InterfaceStyle.COUI) {
+                CouiCard(Modifier.couiCardSpacing()) { chartBody() }
+            } else {
+                Surface(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    color = MaterialTheme.colorScheme.surfaceBright,
+                    shape = MaterialTheme.shapes.large,
+                ) { chartBody() }
+            }
+        }
 
-                Spacer(Modifier.fillMaxWidth().height(1.dp).background(colors.muted.copy(alpha = 0.14f)))
-                StatText(stringResource(R.string.stats_recent_apps), colors.muted, strong = true)
-                if (available && recentApps.isEmpty()) {
-                    StatText(stringResource(R.string.stats_no_recent_apps), colors.muted)
+        if (available) {
+            item(key = "statistics_link_card") {
+                LinkStatusCard(snapshot, style, onReconnect)
+            }
+        }
+
+        val recent = if (showAll) recentApps else recentApps.take(PREVIEW_APPS)
+        val canExpand = !showAll && recent.size < recentApps.size
+        if (style == InterfaceStyle.COUI) {
+            item(key = "recent_header") {
+                PreferenceCategory(title = stringResource(R.string.stats_recent_apps))
+            }
+            item(key = "recent_card") {
+                CouiCard(Modifier.couiCardSpacing()) {
+                    if (recent.isEmpty()) {
+                        BasicComponent(
+                            title = stringResource(
+                                if (!available && !snapshot.error) R.string.stats_loading else R.string.stats_no_recent_apps
+                            ),
+                        )
+                    } else {
+                        RecentAppRowsCoui(recent, lookup, colors, time, onOpen = openAppDetails)
+                    }
                 }
-
-                val recent = if (showAll) recentApps else recentApps.take(PREVIEW_APPS)
-                val canExpand = !showAll && recent.size < recentApps.size
-                RecentAppRows(recent, lookup, style, colors, time, onOpen = { recentApp = it })
                 if (canExpand) {
                     MoreAppsButton(style) { showAll = true }
                 }
             }
+        } else {
+            item(key = "recent_section") {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                    Text(
+                        stringResource(R.string.stats_recent_apps),
+                        modifier = Modifier.padding(start = 16.dp, bottom = 8.dp),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    if (recent.isEmpty()) {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            color = MaterialTheme.colorScheme.surfaceBright,
+                            shape = MaterialTheme.shapes.large,
+                        ) {
+                            ListItem(
+                                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                                content = {
+                                    Text(
+                                        stringResource(
+                                            if (!available && !snapshot.error) R.string.stats_loading
+                                            else R.string.stats_no_recent_apps
+                                        ),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                },
+                            )
+                        }
+                    } else {
+                        RecentAppRowsMd3(recent, lookup, colors, time, onOpen = openAppDetails)
+                    }
+                    if (canExpand) {
+                        Spacer(Modifier.height(4.dp))
+                        MoreAppsButton(style) { showAll = true }
+                    }
+                }
+            }
         }
     }
-    val recent = recentApps.firstOrNull { it.packageName == recentApp }
-    if (recent != null) {
-        Dialog(onDismissRequest = { recentApp = null }) {
-            AppInfo(recent, lookup[recent.packageName], colors)
+
+    val selectedStats = recentApps.firstOrNull { it.packageName == dialogAppPkg }
+    if (selectedStats != null) {
+        AppStatisticsDialog(
+            app = selectedStats,
+            installed = lookup[selectedStats.packageName],
+            style = style,
+            colors = colors,
+            couiVisible = showCouiAppDialog,
+            onDismissRequest = {
+                if (style == InterfaceStyle.COUI) showCouiAppDialog = false else dialogAppPkg = null
+            },
+            onCouiDismissFinished = { dialogAppPkg = null },
+        )
+    } else if (dialogAppPkg != null) {
+        dialogAppPkg = null
+    }
+}
+
+@Composable
+private fun ChartSectionHeader(
+    title: String,
+    style: InterfaceStyle,
+    trailing: String? = null,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (style == InterfaceStyle.COUI) {
+            CouiText(
+                text = title,
+                style = PreferenceCategoryDefaults.titleTextStyle(PreferenceCategoryTitleType.Small),
+                color = PreferenceCategoryDefaults.titleColor(PreferenceCategoryTitleType.Small),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (trailing != null) {
+                CouiText(
+                    text = trailing,
+                    style = COUITheme.textStyles.caption,
+                    color = COUITheme.colorScheme.labelTertiary,
+                    maxLines = 1,
+                )
+            }
+        } else {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (trailing != null) {
+                Text(
+                    text = trailing,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                    maxLines = 1,
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun RecentAppRows(
+private fun ChartSectionDivider(style: InterfaceStyle) {
+    if (style == InterfaceStyle.COUI) {
+        CouiHorizontalDivider()
+    } else {
+        Md3HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+    }
+}
+
+@Composable
+private fun LinkStatusCard(
+    snapshot: StatisticsSnapshot,
+    style: InterfaceStyle,
+    onReconnect: () -> Unit,
+) {
+    var reconnecting by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val haptics = LocalHapticFeedback.current
+    val triggerReconnect: () -> Unit = {
+        if (!reconnecting) {
+            reconnecting = true
+            haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
+            onReconnect()
+            scope.launch {
+                delay(2_500L)
+                reconnecting = false
+            }
+        }
+    }
+    val titleText = stringResource(
+        when (snapshot.history.current?.connected) {
+            true -> R.string.stats_connected_short
+            false -> R.string.stats_disconnected_short
+            null -> R.string.stats_summary_unknown
+        }
+    )
+    val status = snapshot.linkStatus
+    val linkLabelRes = when (status.transport) {
+        WifiHeartbeatFix.TRANSPORT_NONE -> R.string.stats_link_offline
+        WifiHeartbeatFix.TRANSPORT_WIFI -> when {
+            !status.heartbeatEnabled -> R.string.stats_link_wifi_disabled
+            status.heartbeatTier == WifiHeartbeatPolicy.TIER_MILD -> R.string.stats_link_wifi_mild
+            status.heartbeatTier == WifiHeartbeatPolicy.TIER_STANDARD -> R.string.stats_link_wifi_standard
+            status.heartbeatTier == WifiHeartbeatPolicy.TIER_STRICT -> R.string.stats_link_wifi_strict
+            else -> R.string.stats_link_wifi_default
+        }
+        WifiHeartbeatFix.TRANSPORT_CELLULAR -> R.string.stats_link_cellular
+        WifiHeartbeatFix.TRANSPORT_OTHER -> R.string.stats_link_other
+        else -> null
+    }
+    val summaryText = if (linkLabelRes != null) {
+        stringResource(linkLabelRes)
+    } else {
+        stringResource(R.string.stats_pushes_count, snapshot.currentPushCount)
+    }
+    val buttonLabel = stringResource(
+        if (reconnecting) R.string.stats_reconnecting else R.string.action_reconnect
+    )
+
+    if (style == InterfaceStyle.COUI) {
+        CouiCard(Modifier.couiCardSpacing()) {
+            BasicComponent(
+                title = titleText,
+                summary = summaryText,
+                startAction = { CouiRowIcon(R.drawable.ic_wifi_heartbeat) },
+                endActions = {
+                    CouiTextButton(
+                        text = buttonLabel,
+                        onClick = triggerReconnect,
+                        enabled = !reconnecting,
+                        modifier = Modifier.align(Alignment.CenterVertically),
+                        cornerRadius = CouiButtonDefaults.CornerRadiusSmall,
+                        minWidth = CouiButtonDefaults.MinWidthSmall,
+                        minHeight = CouiButtonDefaults.MinHeightSmall,
+                        colors = CouiButtonDefaults.textButtonColors(),
+                        insideMargin = CouiButtonDefaults.InsideMarginSmall,
+                        textStyle = CouiButtonDefaults.textStyleSmall(),
+                        maxLines = 1,
+                    )
+                },
+            )
+        }
+    } else {
+        Surface(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            color = MaterialTheme.colorScheme.surfaceBright,
+            shape = MaterialTheme.shapes.large,
+        ) {
+            ListItem(
+                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                verticalAlignment = Alignment.CenterVertically,
+                leadingContent = {
+                    Icon(
+                        ImageVector.vectorResource(R.drawable.ic_wifi_heartbeat),
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                },
+                supportingContent = {
+                    Text(summaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                },
+                trailingContent = {
+                    FilledTonalButton(
+                        onClick = triggerReconnect,
+                        enabled = !reconnecting,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                        modifier = Modifier.heightIn(min = 32.dp),
+                    ) {
+                        Text(
+                            buttonLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                        )
+                    }
+                },
+                content = { Text(titleText, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun RecentAppRowsCoui(
     records: List<AppStatistics>,
     apps: Map<String, InstalledApp>,
-    style: InterfaceStyle,
     colors: ChartColors,
     time: DateFormat,
     onOpen: (String) -> Unit,
 ) {
-    if (records.isEmpty()) return
-    if (style == InterfaceStyle.COUI) {
-        CardListGroup {
-            records.forEach { app ->
-                item {
-                    val installed = apps[app.packageName]
-                    val name = installed?.label ?: app.packageName
-                    ArrowPreference(
-                        title = name,
-                        summary = stringResource(R.string.stats_app_summary, app.pushes, time.clock(app.lastPush)),
-                        startAction = { AppIcon(installed?.icon, name, colors, 32.dp) },
-                        onClick = { onOpen(app.packageName) },
-                    )
-                }
+    val iconShape = RoundedCornerShape(10.dp)
+    CardListGroup {
+        records.forEach { app ->
+            item(key = app.packageName) {
+                val installed = apps[app.packageName]
+                val name = installed?.label ?: app.packageName
+                ArrowPreference(
+                    title = name,
+                    summary = stringResource(R.string.stats_app_summary, app.pushes, time.clock(app.lastPush)),
+                    startAction = { AppIcon(installed?.icon, name, colors, 40.dp, iconShape) },
+                    onClick = { onOpen(app.packageName) },
+                )
             }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun RecentAppRowsMd3(
+    records: List<AppStatistics>,
+    apps: Map<String, InstalledApp>,
+    colors: ChartColors,
+    time: DateFormat,
+    onOpen: (String) -> Unit,
+) {
+    val iconShape = RoundedCornerShape(14.dp)
+    val haptics = LocalHapticFeedback.current
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        records.forEachIndexed { index, app ->
+            key(app.packageName) {
+                val installed = apps[app.packageName]
+                val name = installed?.label ?: app.packageName
+                val interactionSource = remember { MutableInteractionSource() }
+                SegmentedListItem(
+                    verticalAlignment = Alignment.CenterVertically,
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
+                        onOpen(app.packageName)
+                    },
+                    shapes = ListItemDefaults.segmentedShapes(index, records.size),
+                    interactionSource = interactionSource,
+                    colors = expressiveSegmentedColors(),
+                    leadingContent = { AppIcon(installed?.icon, name, colors, 46.dp, iconShape) },
+                    supportingContent = {
+                        Text(
+                            stringResource(R.string.stats_app_summary, app.pushes, time.clock(app.lastPush)),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    trailingContent = {
+                        Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null)
+                    },
+                    content = { Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppStatisticsDialog(
+    app: AppStatistics,
+    installed: InstalledApp?,
+    style: InterfaceStyle,
+    colors: ChartColors,
+    couiVisible: Boolean,
+    onDismissRequest: () -> Unit,
+    onCouiDismissFinished: () -> Unit,
+) {
+    val name = installed?.label ?: app.packageName
+    val average = app.broadcastTime.averageMillis
+    val delayLine = if (average == null) stringResource(R.string.stats_no_delay)
+    else stringResource(R.string.stats_average, formatDelay(average), app.broadcastTime.samples)
+    val unclassified = app.pushes - app.accepted - app.failures
+    val detailsText = buildString {
+        if (installed != null) appendLine(app.packageName)
+        appendLine(stringResource(R.string.stats_success_count, app.accepted))
+        appendLine(stringResource(R.string.stats_failure_count, app.failures))
+        append(delayLine)
+        if (unclassified > 0) {
+            appendLine()
+            append(stringResource(R.string.stats_unclassified, unclassified))
+        }
+    }
+
+    if (style == InterfaceStyle.COUI) {
+        val backdrop = dialogBackdrop()
+        OverlayDialog(
+            show = couiVisible,
+            title = name,
+            summary = detailsText,
+            onDismissRequest = onDismissRequest,
+            onDismissFinished = onCouiDismissFinished,
+            backgroundModifier = backdrop ?: Modifier,
+            backgroundColor = if (backdrop == null) DialogDefaults.backgroundColor() else Color.Transparent,
+            materialStroke = backdrop != null,
+        ) {
+            DialogButtonBar(
+                negative = null,
+                positive = DialogButtonBarAction(stringResource(R.string.action_close), onClick = onDismissRequest),
+            )
         }
     } else {
-        records.forEachIndexed { index, app ->
-            val installed = apps[app.packageName]
-            val name = installed?.label ?: app.packageName
-            if (index > 0) {
-                Spacer(Modifier.fillMaxWidth().height(1.dp).background(colors.muted.copy(alpha = 0.10f)))
-            }
-            Row(
-                Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(10.dp))
-                    .clickable(role = Role.Button) { onOpen(app.packageName) }.padding(vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                AppIcon(installed?.icon, name, colors, 32.dp)
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    StatText(name, colors.text, strong = true, maxLines = 1)
-                    StatText(stringResource(R.string.stats_app_summary, app.pushes, time.clock(app.lastPush)), colors.muted)
+        AlertDialog(
+            onDismissRequest = onDismissRequest,
+            title = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    AppIcon(installed?.icon, name, colors, 36.dp, RoundedCornerShape(10.dp))
+                    Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                StatText("›", colors.muted)
-            }
-        }
+            },
+            text = {
+                Text(detailsText, style = MaterialTheme.typography.bodyMedium)
+            },
+            confirmButton = {
+                TextButton(onClick = onDismissRequest) {
+                    Text(stringResource(R.string.action_close))
+                }
+            },
+        )
     }
 }
 
@@ -283,14 +678,6 @@ private fun DistributionChart(
 ) {
     var selection by remember(session?.start, selectedConnection) { mutableStateOf<ChartSelection?>(null) }
     BackHandler(enabled = selection != null) { selection = null }
-    val clock = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
-    val preciseClock = remember { SimpleDateFormat("HH:mm:ss.SSS", Locale.getDefault()) }
-    val timeRanges = remember(chart, clock, preciseClock) {
-        chart?.buckets?.map { bucket ->
-            val format = if (bucket.end - bucket.start < 1000) preciseClock else clock
-            format.clock(bucket.start) + "–" + format.clock(bucket.end)
-        }.orEmpty()
-    }
     BoxWithConstraints(
         Modifier.fillMaxWidth().padding(end = 4.dp).pointerInput(session?.start, selectedConnection) {
             detectTapGestures { selection = null }
@@ -387,11 +774,17 @@ private fun DistributionChart(
                                             val tile = bucket.tiles[index]
                                             key(tile.app.packageName, tile.index) {
                                                 val selected = selection?.matches(column, tile) == true
-                                                ChartAppIcon(tile, apps[tile.app.packageName], colors, iconSize, selected,
+                                                ChartAppIcon(
+                                                    tile = tile,
+                                                    installed = apps[tile.app.packageName],
+                                                    colors = colors,
+                                                    iconSize = iconSize,
+                                                    selected = selected,
                                                     onDismiss = { if (selection?.matches(column, tile) == true) selection = null },
                                                     onSelect = {
                                                         selection = ChartSelection(column, tile.app.packageName, tile.index)
-                                                    })
+                                                    },
+                                                )
                                             }
                                         }
                                     }
@@ -413,13 +806,14 @@ private fun DistributionChart(
                             }
                             points.forEachIndexed { column, point ->
                                 if (point == null) return@forEachIndexed
+                                val bucket = chart.buckets[column]
                                 val pointSelection = ChartSelection(column)
                                 Box(
                                     Modifier.align(Alignment.TopStart).offset {
                                         val inset = 2.dp.roundToPx()
                                         IntOffset(point.x.roundToInt() - inset, point.y.roundToInt() - inset)
                                     }.size(4.dp).semantics {
-                                        contentDescription = timeRanges[column]
+                                        contentDescription = formatBucketRange(bucket)
                                         onClick {
                                             selection = pointSelection
                                             true
@@ -427,8 +821,9 @@ private fun DistributionChart(
                                     },
                                 ) {
                                     if (selection == pointSelection) {
+                                        val range = remember(bucket) { formatBucketRange(bucket) }
                                         ChartDetailsPopup(colors, onDismiss = { if (selection == pointSelection) selection = null }) {
-                                            ColumnInfo(chart.buckets[column], timeRanges[column], colors)
+                                            ColumnInfo(bucket, range, colors)
                                         }
                                     }
                                 }
@@ -464,7 +859,7 @@ private fun ConnectionTimeline(
     colors: ChartColors,
     onSelect: (ConnectionSpan?) -> Unit,
 ) {
-    val clock = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
+    val zone = ZoneId.systemDefault()
     val currentSelect by rememberUpdatedState(onSelect)
     val duration = (history.end - history.start).coerceAtLeast(1).toFloat()
     val segments = remember(history) {
@@ -479,7 +874,7 @@ private fun ConnectionTimeline(
     val connected = stringResource(R.string.stats_connected)
     val disconnected = stringResource(R.string.stats_disconnected)
     val current = stringResource(R.string.stats_current_connection)
-    fun times(span: ConnectionSpan) = clock.clock(span.start) + "–" + clock.clock(span.end)
+    fun times(span: ConnectionSpan) = clockFormatter.clock(span.start, zone) + "–" + clockFormatter.clock(span.end, zone)
 
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Box(
@@ -527,8 +922,8 @@ private fun ConnectionTimeline(
             }
         }
         TimelineEndpoints(
-            clock.clock(maxOf(history.start, selected?.span?.start ?: history.start)),
-            clock.clock(selected?.span?.end ?: history.end),
+            clockFormatter.clock(maxOf(history.start, selected?.span?.start ?: history.start), zone),
+            clockFormatter.clock(selected?.span?.end ?: history.end, zone),
             selected?.left ?: 0f,
             selected?.right ?: 1f,
             if (selected == null) colors.muted else colors.text,
@@ -647,7 +1042,11 @@ private class AppPopupPosition(private val gap: Int) : PopupPositionProvider {
 }
 
 @Composable
-private fun AppInfo(app: AppStatistics, installed: InstalledApp?, colors: ChartColors) {
+private fun AppInfo(
+    app: AppStatistics,
+    installed: InstalledApp?,
+    colors: ChartColors,
+) {
     val name = installed?.label ?: app.packageName
     BroadcastInfo(name, app.pushes, app.accepted, app.failures, app.broadcastTime, colors)
 }
@@ -707,6 +1106,14 @@ private fun StatText(value: String, color: Color, strong: Boolean = false, maxLi
 }
 
 private fun DateFormat.clock(milliseconds: Long): String = format(Date(milliseconds))
+
+private fun DateTimeFormatter.clock(milliseconds: Long, zone: ZoneId): String =
+    format(Instant.ofEpochMilli(milliseconds).atZone(zone))
+
+private fun formatBucketRange(bucket: StatisticsBucket, zone: ZoneId = ZoneId.systemDefault()): String {
+    val formatter = if (bucket.end - bucket.start < 1000) preciseClockFormatter else clockFormatter
+    return formatter.clock(bucket.start, zone) + "–" + formatter.clock(bucket.end, zone)
+}
 
 @Composable
 private fun formatDelay(milliseconds: Long): String {

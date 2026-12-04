@@ -62,6 +62,7 @@ public final class NewAppInstallReceiver extends XposedModule {
                 String target = intent.getData().getSchemeSpecificPart();
                 if (target == null || SELF_PACKAGE_NAME.equals(target)) return;
                 ColorOs17Compat.onPackageChanged(target);
+                io.github.zopulus.ffc.util.IceboxUtils.onPackageChanged(target);
                 if (Intent.ACTION_PACKAGE_REMOVED.equals(intent.getAction())) {
                     if (!replacing) EVENTS.execute(() -> reports.removed(target));
                     return;
@@ -80,6 +81,7 @@ public final class NewAppInstallReceiver extends XposedModule {
             context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED);
             registered = true;
             ColorOs17Compat.invalidateUidCache();
+            io.github.zopulus.ffc.util.IceboxUtils.onPackageChanged(null);
             return true;
         } catch (RuntimeException unavailable) {
             printLog("Installation listener registration failed: " + unavailable);

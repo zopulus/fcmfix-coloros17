@@ -10,7 +10,6 @@ import io.github.zopulus.ffc.util.ConfigSchema;
 import io.github.zopulus.ffc.util.DiagnosticLogger;
 import android.os.SystemClock;
 import io.github.zopulus.ffc.util.FcmTrust;
-import io.github.zopulus.ffc.util.OplusAttribution;
 
 import android.content.BroadcastReceiver;
 import android.content.Context;
@@ -22,14 +21,13 @@ import android.net.Uri;
 import android.os.UserManager;
 import android.util.Log;
 
-import io.github.zopulus.ffc.libxposed.XC_MethodHook;
 import io.github.zopulus.ffc.libxposed.XposedBridge;
 import io.github.zopulus.ffc.libxposed.XposedHelpers;
 
 import java.util.Set;
 
 public abstract class XposedModule {
-    private static String selfPackageName = "UNKNOWN";
+    private static volatile String selfPackageName = "UNKNOWN";
     /**
      * 模块应用自身的包名。改动包名时请同步修改这里与 app/build.gradle 的 applicationId。
      */
@@ -53,16 +51,6 @@ public abstract class XposedModule {
     protected XposedModule(final ClassLoader classLoader) {
         this.classLoader = classLoader;
         instances.add(this);
-        if (context != null) {
-            try {
-                UserManager userManager = context.getSystemService(UserManager.class);
-                if (userManager != null && userManager.isUserUnlocked()) {
-                    onCanReadConfig();
-                }
-            } catch (Throwable e) {
-                printLog(e.getMessage());
-            }
-        }
     }
 
     public static void setSelfPackageName(String packageName) {
@@ -82,23 +70,21 @@ public abstract class XposedModule {
                     "attachBaseContext", Context.class);
             final io.github.libxposed.api.XposedInterface.HookHandle[] handleRef =
                     new io.github.libxposed.api.XposedInterface.HookHandle[1];
-            handleRef[0] = XposedBridge.hookMethod(method, new XC_MethodHook() {
-                @Override
-                protected void afterHookedMethod(MethodHookParam methodHookParam) {
-                    if (context == null && methodHookParam.thisObject instanceof Context) {
-                        Context candidate = (Context) methodHookParam.thisObject;
-                        Context appContext = candidate.getApplicationContext();
-                        initSystemServerContext(appContext != null ? appContext : candidate);
-                    }
-                    io.github.libxposed.api.XposedInterface.HookHandle handle = handleRef[0];
-                    if (context != null && handle != null) {
-                        handleRef[0] = null;
-                        try {
-                            handle.unhook();
-                        } catch (Throwable ignored) {
-                        }
+            handleRef[0] = XposedBridge.intercept(method, chain -> {
+                Object result = chain.proceed();
+                if (context == null && chain.getThisObject() instanceof Context candidate) {
+                    Context appContext = candidate.getApplicationContext();
+                    initSystemServerContext(appContext != null ? appContext : candidate);
+                }
+                io.github.libxposed.api.XposedInterface.HookHandle handle = handleRef[0];
+                if (context != null && handle != null) {
+                    handleRef[0] = null;
+                    try {
+                        handle.unhook();
+                    } catch (Throwable ignored) {
                     }
                 }
+                return result;
             });
         } catch (Throwable e) {
             printLog("hook ContextWrapper.attachBaseContext 失败: " + e.getMessage());
@@ -132,33 +118,39 @@ public abstract class XposedModule {
         bootInitThreadStarted = true;
         new Thread(() -> {
             boolean receiverRegistered = false;
-            while (true) {
-                if (bootInitInvoked) {
-                    return;
-                }
-                try {
-                    UserManager userManager = context.getSystemService(UserManager.class);
-                    if (userManager != null && userManager.isUserUnlocked()) {
-                        callAllOnCanReadConfig();
-                        // Registration may fail while services are starting. Keep polling
-                        // until initialization actually succeeds, even after unlock.
-                        if (bootInitInvoked) return;
-                    }
-                } catch (Throwable ignored) {
-                }
-                if (!receiverRegistered) {
+            try {
+                while (!bootInitInvoked) {
                     try {
-                        IntentFilter userUnlockIntentFilter = new IntentFilter();
-                        userUnlockIntentFilter.addAction(Intent.ACTION_USER_UNLOCKED);
-                        context.registerReceiver(unlockBroadcastReceive, userUnlockIntentFilter);
-                        receiverRegistered = true;
+                        UserManager userManager = context.getSystemService(UserManager.class);
+                        if (userManager != null && userManager.isUserUnlocked()) {
+                            callAllOnCanReadConfig();
+                            // Registration may fail while services are starting. Keep polling
+                            // until initialization actually succeeds, even after unlock.
+                            if (bootInitInvoked) return;
+                        }
                     } catch (Throwable ignored) {
                     }
+                    if (!receiverRegistered) {
+                        try {
+                            IntentFilter userUnlockIntentFilter = new IntentFilter();
+                            userUnlockIntentFilter.addAction(Intent.ACTION_USER_UNLOCKED);
+                            context.registerReceiver(unlockBroadcastReceive, userUnlockIntentFilter);
+                            receiverRegistered = true;
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    try {
+                        Thread.sleep(5000);
+                    } catch (InterruptedException e) {
+                        return;
+                    }
                 }
-                try {
-                    Thread.sleep(5000);
-                } catch (InterruptedException e) {
-                    return;
+            } finally {
+                if (receiverRegistered) {
+                    try {
+                        context.unregisterReceiver(unlockBroadcastReceive);
+                    } catch (Throwable ignored) {
+                    }
                 }
             }
         }, "fcmfix-boot-init").start();
@@ -172,6 +164,7 @@ public abstract class XposedModule {
         bootInitInvoked = true;
         // 开机/解锁时立即加载一次配置，避免第一条 FCM 推送因配置未加载而被丢弃
         onUpdateConfig();
+        HookInstaller.reportAsync(context, selfPackageName, true);
         for (XposedModule instance : instances) {
             try {
                 instance.onCanReadConfig();
@@ -204,13 +197,13 @@ public abstract class XposedModule {
             text -> XposedBridge.log("[fcmfix] " + text),
             error -> Log.w(TAG, "Diagnostic log failed; further logging warnings suppressed", error));
 
-    protected static void printLog(String text, Boolean diagnostic) {
-        diagnosticLogger.log("[" + getSelfPackageName() + "]" + text, Boolean.TRUE.equals(diagnostic),
+    protected static void printLog(String text, boolean diagnostic) {
+        diagnosticLogger.log("[" + selfPackageName + "]" + text, diagnostic,
                 SystemClock.elapsedRealtime());
     }
 
     protected void checkUserDeviceUnlockAndUpdateConfig() {
-        if (context == null) {
+        if (context == null || !bootInitInvoked || loadConfigThread != null) {
             return;
         }
         try {
@@ -283,13 +276,12 @@ public abstract class XposedModule {
     }
 
     private static void reloadLatestConfig() throws Throwable {
-        JSONObject remote = null;
+        ConfigSnapshot remote = null;
         JSONObject local = null;
         Throwable failure = null;
         try {
             SharedPreferences preferences = XposedBridge.getRemotePreferences("config");
-            ConfigSnapshot snapshot = preferences == null ? null : ConfigCodec.fromPreferences(preferences.getAll());
-            if (snapshot != null) remote = ConfigCodec.toJson(snapshot);
+            remote = preferences == null ? null : ConfigCodec.fromPreferences(preferences.getAll());
         } catch (Throwable error) { failure = error; }
         try { local = loadConfigFromContentProvider(); }
         catch (Throwable error) { failure = error; }
@@ -315,9 +307,7 @@ public abstract class XposedModule {
             if (!ConfigSchema.HOOK_SNAPSHOT.equals(cursor.getString(keyColumn))) {
                 throw new IllegalStateException("provider 快照格式无效");
             }
-            JSONObject local = new JSONObject(cursor.getString(valueColumn));
-            ConfigCodec.fromJson(local);
-            return local;
+            return new JSONObject(cursor.getString(valueColumn));
         } finally {
             if (cursor != null) {
                 cursor.close();
@@ -330,8 +320,9 @@ public abstract class XposedModule {
         if (!updateReceiverRegistered) {
             try {
                 IntentFilter filter = new IntentFilter(ConfigSchema.ACTION_UPDATE_CONFIG);
-                if ("android".equals(getSelfPackageName())) {
+                if ("android".equals(selfPackageName)) {
                     filter.addAction(ConfigSchema.ACTION_REFRESH_STATISTICS);
+                    filter.addAction(ConfigSchema.ACTION_RECONNECT_FCM);
                 }
                 BroadcastReceiver receiver = new BroadcastReceiver() {
                     public void onReceive(Context receiverContext, Intent intent) {
@@ -339,12 +330,21 @@ public abstract class XposedModule {
                         String action = intent.getAction();
                         if (ConfigSchema.ACTION_UPDATE_CONFIG.equals(action)) {
                             onUpdateConfig();
-                            if (intent.getBooleanExtra(ConfigSchema.EXTRA_SERVICE_CONNECTED, false)) {
+                            boolean serviceConnected = intent.getBooleanExtra(ConfigSchema.EXTRA_SERVICE_CONNECTED, false);
+                            HookInstaller.reportAsync(context, selfPackageName, serviceConnected);
+                            if (serviceConnected) {
                                 for (XposedModule instance : instances) instance.onServiceConnected();
                             }
                         } else if (ConfigSchema.ACTION_REFRESH_STATISTICS.equals(action)
-                                && "android".equals(getSelfPackageName())) {
+                                && "android".equals(selfPackageName)) {
+                            HookInstaller.reportAsync(context, selfPackageName, false);
+                            PushEventReporter.requestUiRefresh(context, intent.getBooleanExtra("resetCache", false));
+                        } else if (ConfigSchema.ACTION_RECONNECT_FCM.equals(action)
+                                && "android".equals(selfPackageName)) {
+                            OplusGoogleNetworkFix.triggerGmsReconnectOrHeartbeat();
                             PushEventReporter.requestUiRefresh(context);
+                            PushEventReporter.requestDiagnostics(context, true);
+                            if (isOrderedBroadcast()) setResultCode(android.app.Activity.RESULT_OK);
                         }
                     }
                 };
@@ -361,16 +361,12 @@ public abstract class XposedModule {
         if (warnings.size() < 64 && warnings.add(message)) printLog(message);
     }
 
-    protected boolean isFCMAction(String action) {
-        return FcmTrust.isAction(action);
-    }
-
     protected static boolean isGmsUid(int uid) {
         if (!isCurrentUserAppUid(uid) || context == null) return false;
         int cachedUid = ColorOs17Compat.gmsUid(context);
         if (cachedUid >= 10_000) return uid == cachedUid;
         try {
-            return isGmsUid(uid, context.getPackageManager().getPackagesForUid(uid));
+            return FcmTrust.isGmsSender(uid, context.getPackageManager().getPackagesForUid(uid));
         } catch (RuntimeException error) {
             printLog("Cannot verify GMS UID: " + error.getMessage());
             return false;
@@ -383,10 +379,6 @@ public abstract class XposedModule {
                 .equals(android.os.Process.myUserHandle());
     }
 
-    private static boolean isGmsUid(int uid, String[] packages) {
-        return isCurrentUserAppUid(uid) && FcmTrust.isGmsSender(uid, packages);
-    }
-
     private static final java.util.concurrent.ConcurrentHashMap<Method, Integer> ATTRIBUTION_INDICES =
             new java.util.concurrent.ConcurrentHashMap<>();
 
@@ -397,16 +389,55 @@ public abstract class XposedModule {
     }
 
     protected static int attributionIndex(Method method) {
-        return ATTRIBUTION_INDICES.computeIfAbsent(method, candidate -> {
-            String[] types = java.util.Arrays.stream(candidate.getParameterTypes())
-                    .map(Class::getName).toArray(String[]::new);
-            return OplusAttribution.callerIndex(candidate.getDeclaringClass().getName(),
-                    candidate.getName(), candidate.getReturnType().getName(), types);
-        });
+        return ATTRIBUTION_INDICES.computeIfAbsent(method, XposedModule::resolveAttributionCallerIndex);
+    }
+
+    private static int resolveAttributionCallerIndex(Method candidate) {
+        if (candidate.getReturnType() != boolean.class) return -1;
+        String owner = candidate.getDeclaringClass().getName();
+        String name = candidate.getName();
+        Class<?>[] types = candidate.getParameterTypes();
+        if ("com.android.server.am.OplusAppStartupManager$OplusStartupStrategy".equals(owner)) {
+            return "isAppClassifyRestricted".equals(name)
+                    && types.length == 6
+                    && types[0] == String.class && types[1] == String.class && types[2] == String.class
+                    && types[3] == int.class && types[4] == int.class && types[5] == Intent.class
+                    ? 3 : -1;
+        }
+        if (!"com.android.server.am.OplusAppStartupManager".equals(owner) || types.length != 6) {
+            return -1;
+        }
+        if ("isAllowStartFromBindService".equals(name)
+                && "com.android.server.am.ProcessRecord".equals(types[0].getName())
+                && types[1] == String.class && types[2] == int.class
+                && "com.android.server.am.ServiceRecord".equals(types[3].getName())
+                && types[4] == Intent.class && types[5] == String.class) {
+            return 2;
+        }
+        if ("isAllowStartFromStartService".equals(name)
+                && "com.android.server.am.ProcessRecord".equals(types[0].getName())
+                && types[1] == int.class && types[2] == int.class && types[3] == String.class
+                && "com.android.server.am.ServiceRecord".equals(types[4].getName())
+                && types[5] == Intent.class) {
+            return 2;
+        }
+        return -1;
     }
 
     private static volatile java.lang.reflect.Field sBroadcastRecordIntentField;
     private static volatile java.lang.reflect.Field sBroadcastRecordCallingUidField;
+    private static volatile java.lang.reflect.Field sServiceRecordAppInfoField;
+
+    private static Object readServiceRecordAppInfo(Object serviceRecord) throws IllegalAccessException {
+        if (serviceRecord == null) return null;
+        java.lang.reflect.Field field = sServiceRecordAppInfoField;
+        if (field == null) {
+            field = XposedHelpers.findFieldIfExists(serviceRecord.getClass(), "appInfo");
+            if (field == null) throw new NoSuchFieldError("ServiceRecord#appInfo");
+            sServiceRecordAppInfoField = field;
+        }
+        return field.get(serviceRecord);
+    }
 
     private static Intent readBroadcastRecordIntent(Object record) throws IllegalAccessException {
         java.lang.reflect.Field field = sBroadcastRecordIntentField;
@@ -429,32 +460,34 @@ public abstract class XposedModule {
         return field.getInt(record);
     }
 
-    protected boolean trustedDelivery(Intent intent, String target, XC_MethodHook.MethodHookParam param) {
+    protected boolean trustedDelivery(Intent intent, String target,
+                                      io.github.libxposed.api.XposedInterface.Chain chain) {
         // Require a coherent, explicit destination. Do not select an arbitrary allowlisted string argument.
         if (!isBootComplete || intent == null || target == null || !target.equals(explicitTarget(intent))
                 || !targetIsAllow(target)) return false;
         try {
+            java.util.List<Object> args = chain.getArgs();
             // A queued broadcast is attributed by BroadcastRecord, never by ambient Binder identity.
-            for (Object arg : param.args) {
+            for (int i = 0, n = args.size(); i < n; i++) {
+                Object arg = args.get(i);
                 if (arg == null || !"com.android.server.am.BroadcastRecord".equals(arg.getClass().getName())) continue;
                 return readBroadcastRecordIntent(arg) == intent
                         && FcmTrust.RECEIVE.equals(intent.getAction())
                         && isGmsUid(readBroadcastRecordCallingUid(arg));
             }
-            if (param.method instanceof Method) {
-                Method method = (Method) param.method;
+            if (chain.getExecutable() instanceof Method method) {
                 int index = attributionIndex(method);
                 if (index >= 0) {
-                    int callerUid = (Integer) param.args[index];
+                    int callerUid = (Integer) args.get(index);
                     String methodName = method.getName();
                     // Validate the actual callee too, not only the Intent destination.
                     if ("isAppClassifyRestricted".equals(methodName)) {
-                        if (!target.equals(param.args[1])) return false;
+                        if (!target.equals(args.get(1))) return false;
                     } else {
                         int serviceIndex = "isAllowStartFromBindService".equals(methodName) ? 3 : 4;
-                        Object info = XposedHelpers.getObjectField(param.args[serviceIndex], "appInfo");
-                        if (!(info instanceof android.content.pm.ApplicationInfo)
-                                || !target.equals(((android.content.pm.ApplicationInfo) info).packageName)) return false;
+                        Object info = readServiceRecordAppInfo(args.get(serviceIndex));
+                        if (!(info instanceof android.content.pm.ApplicationInfo appInfo)
+                                || !target.equals(appInfo.packageName)) return false;
                     }
                     boolean gms = isGmsUid(callerUid);
                     boolean selfInWindow = false;
@@ -464,7 +497,7 @@ public abstract class XposedModule {
                         selfInWindow = packages != null && java.util.Arrays.asList(packages).contains(target);
                     }
                     boolean gcmBind = "isAllowStartFromBindService".equals(methodName)
-                            && "bsgcm".equals(param.args[5]);
+                            && "bsgcm".equals(args.get(5));
                     boolean trusted = FcmTrust.allowsService(intent.getAction(), gms, selfInWindow, gcmBind);
                     if (trusted && gms) OplusProxyFix.beginFcmDeliveryWindow(target);
                     if (!trusted) logOnce("FCM rejected: untrusted service sender uid=" + callerUid
@@ -475,18 +508,9 @@ public abstract class XposedModule {
             // Only the synchronous broadcast path may inherit the verified entry context.
             return FcmTrust.matches(intent.getAction(), target);
         } catch (Throwable error) {
-            logOnce("Unsupported delivery attribution: " + param.method + ": " + error);
+            logOnce("Unsupported delivery attribution: " + chain.getExecutable() + ": " + error);
             return false;
         }
-    }
-
-    protected boolean isFCMIntent(Intent intent) {
-        String action = intent.getAction();
-        return isFCMAction(action);
-    }
-
-    protected static String getSelfPackageName() {
-        return selfPackageName;
     }
 
     protected static boolean isBooleanType(Class<?> type) {

@@ -8,6 +8,8 @@ public final class ConfigSchema {
     public static final String HOOK_SNAPSHOT = "snapshot";
     public static final String ACTION_UPDATE_CONFIG = "io.github.zopulus.ffc.update.config";
     public static final String ACTION_REFRESH_STATISTICS = "io.github.zopulus.ffc.refresh.statistics";
+    public static final String ACTION_RECONNECT_FCM = "io.github.zopulus.ffc.reconnect.fcm";
+    public static final String METHOD_REPORT_HOOK_HEALTH = "reportHookHealth";
     public static final String EXTRA_SERVICE_CONNECTED = "serviceConnected";
     public static final String KEY_DISABLE_AUTO_CLEAN_NOTIFICATION = "disableAutoCleanNotification";
     public static final String KEY_INCLUDE_ICEBOX_DISABLED_APP = "includeIceBoxDisableApp";
