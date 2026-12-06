@@ -2,12 +2,15 @@
 
 ## 来源与分支
 
-上游为 Artifical0/fcmfix-coloros，迁移基准为 `53-coloros-10`（`e3de06d`）。默认分支 `coloros17` 维护本项目的功能和 UI 定制。
+当前跟踪的上游是原版 [kooritea/fcmfix](https://github.com/kooritea/fcmfix)。ColorOS 适配最初迁移自 [Fcmfix ColorOS](https://github.com/ByteJuno/fcmfix-coloros) 的 `53-coloros-10`（`e3de06d`）。
 
-当前仓库保留完整上游提交历史，定制改动维护在 `coloros17` 分支；上游更新通过 `upstream` 获取并审阅。
+本项目在默认分支 `coloros17` 维护功能和 UI 定制，通过 `upstream` 获取并审阅原版更新。
 
 ```sh
-git remote add upstream https://github.com/Artifical0/fcmfix-coloros.git
+# 首次配置 upstream
+git remote add upstream https://github.com/kooritea/fcmfix.git
+# 已有 upstream 时改用下面这条
+# git remote set-url upstream https://github.com/kooritea/fcmfix.git
 git fetch upstream --tags
 git switch coloros17
 git switch -c integrate/upstream-feature

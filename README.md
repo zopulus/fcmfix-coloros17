@@ -13,6 +13,6 @@
 
 ## 来源
 
-基于 [Artifical0/fcmfix-coloros](https://github.com/Artifical0/fcmfix-coloros)，源自 [kooritea/fcmfix](https://github.com/kooritea/fcmfix)。
+本项目在 [Fcmfix ColorOS](https://github.com/ByteJuno/fcmfix-coloros) 的基础上维护 ColorOS 17 适配，目前直接跟踪原版 [kooritea/fcmfix](https://github.com/kooritea/fcmfix) 的上游更新。
 
 UI 参考 [KernelSU](https://github.com/tiann/KernelSU)、[LSPosed](https://github.com/LSPosed/LSPosed) 和 [COUI](https://github.com/suqi8/coui)。
