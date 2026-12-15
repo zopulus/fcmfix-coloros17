@@ -64,11 +64,17 @@ public class OplusBatteryNetworkFix extends XposedModule {
         int verified = 0, recordRestricted = 0;
         try {
             Context batteryContext = context;
+            PackageManager pm = batteryContext.getPackageManager();
             Object manager = ColorOs17Compat.networkManager(classLoader);
             if (manager == null) throw new IllegalStateException("OEM network manager not ready");
-            for (String name : ColorOs17Compat.NETWORK_PACKAGES) {
+            java.util.List<String> networkPackages = ColorOs17Compat.NETWORK_PACKAGES;
+            int[] resolvedUids = new int[networkPackages.size()];
+            java.util.Arrays.fill(resolvedUids, -1);
+            for (int i = 0, n = networkPackages.size(); i < n; i++) {
+                String name = networkPackages.get(i);
                 try {
-                    int uid = batteryContext.getPackageManager().getPackageUid(name, 0);
+                    int uid = pm.getPackageUid(name, 0);
+                    resolvedUids[i] = uid;
                     Object policy = XposedHelpers.callMethod(manager, "getUidPolicy", uid);
                     if (Integer.valueOf(POLICY_REJECT_ALL).equals(policy))
                         XposedHelpers.callMethod(manager, "setUidPolicy", uid, POLICY_NONE);
@@ -93,14 +99,15 @@ public class OplusBatteryNetworkFix extends XposedModule {
                 } catch (Throwable error) { logOnce("Google controller handler unavailable: " + error); }
             }
             // Verify the resulting OEM policy rather than treating a void write as success.
-            for (String name : ColorOs17Compat.NETWORK_PACKAGES) {
+            for (int i = 0, n = networkPackages.size(); i < n; i++) {
+                int uid = resolvedUids[i];
+                if (uid < 0) continue;
+                String name = networkPackages.get(i);
                 try {
-                    int uid = batteryContext.getPackageManager().getPackageUid(name, 0);
                     Object actual = XposedHelpers.callMethod(manager, "getUidPolicy", uid);
                     if (Integer.valueOf(POLICY_NONE).equals(actual)) verified++;
                     else if (Integer.valueOf(POLICY_REJECT_ALL).equals(actual)) recordRestricted++;
                     else failures.add(name + ": policy=" + actual);
-                } catch (PackageManager.NameNotFoundException ignored) {
                 } catch (Throwable error) { failures.add(name + ": " + error); }
             }
             if (verified + recordRestricted == 0) failures.add("No Google UID queried");
@@ -128,6 +135,7 @@ public class OplusBatteryNetworkFix extends XposedModule {
     }
 
     private static volatile Boolean ignoresGmsUserSet;
+    @SuppressWarnings("deprecation")
     static boolean batteryIgnoresGmsUserSet() {
         Boolean cached = ignoresGmsUserSet;
         if (cached != null) return cached;

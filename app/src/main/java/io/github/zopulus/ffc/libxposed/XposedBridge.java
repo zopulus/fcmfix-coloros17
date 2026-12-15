@@ -2,10 +2,8 @@ package io.github.zopulus.ffc.libxposed;
 
 import android.content.SharedPreferences;
 
-import java.lang.reflect.Constructor;
 import java.lang.reflect.Executable;
 import java.lang.reflect.Member;
-import java.lang.reflect.Method;
 
 import io.github.libxposed.api.XposedInterface;
 
@@ -47,10 +45,10 @@ public final class XposedBridge {
     /** Zero-allocation fast path for read-only, constant-return, or field-mutating before hooks. */
     public static XposedInterface.HookHandle hookBefore(Member member, BeforeInterceptor interceptor) {
         ensureInit();
-        if (!(member instanceof Method) && !(member instanceof Constructor<?>)) {
+        if (!(member instanceof Executable executable)) {
             throw new IllegalArgumentException("Only Method/Constructor can be hooked");
         }
-        return xposedInterface.hook((Executable) member).intercept(chain -> {
+        return xposedInterface.hook(executable).intercept(chain -> {
             Object outcome = PROCEED;
             try {
                 outcome = interceptor.before(chain);
@@ -64,10 +62,10 @@ public final class XposedBridge {
     /** Direct native API 102 chain interception with zero wrapper allocation. */
     public static XposedInterface.HookHandle intercept(Member member, Interceptor interceptor) {
         ensureInit();
-        if (!(member instanceof Method) && !(member instanceof Constructor<?>)) {
+        if (!(member instanceof Executable executable)) {
             throw new IllegalArgumentException("Only Method/Constructor can be hooked");
         }
-        return xposedInterface.hook((Executable) member).intercept(interceptor::intercept);
+        return xposedInterface.hook(executable).intercept(interceptor::intercept);
     }
 
     /**

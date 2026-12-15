@@ -123,7 +123,8 @@ public final class WifiHeartbeatPolicy {
 
         switch (tag) {
             case TAG_HB_ALARM:
-                if (!connecting) {
+                // An ACK timeout uses the same tag. Keep the first probe's idle time and deadline.
+                if (!connecting && !probePending) {
                     long idle = Math.max(0L, nowElapsed - lastActivityElapsed);
                     probePending = true;
                     probeStartedElapsed = nowElapsed;
@@ -209,24 +210,22 @@ public final class WifiHeartbeatPolicy {
         }
 
         long clampedWhen = Math.min(requestedWhenElapsed, nowElapsed + targetWhenOffset);
-        long clampedMax = clampedWhen + targetWindow;
-        long currentMax = requestedWhenElapsed + Math.max(0L, currentWindowLength);
-        if (clampedWhen == requestedWhenElapsed && currentMax <= clampedMax) {
-            return null;
-        }
-        return new AlarmAdjustment(clampedWhen, targetWindow);
+        long window = Math.min(Math.max(0L, currentWindowLength), targetWindow);
+        if (clampedWhen == requestedWhenElapsed && window == currentWindowLength) return null;
+        return new AlarmAdjustment(clampedWhen, window);
     }
 
     private void settleAckedProbeIfSurvived(long nowElapsed) {
         if (!probePending) return;
         if (probeAckRescheduledElapsed > 0L
                 && (nowElapsed - probeAckRescheduledElapsed) >= ACK_SETTLE_GRACE_MS) {
-            clearProbe();
             lastActivityElapsed = probeAckRescheduledElapsed;
+            clearProbe();
             healthyStreak++;
             if (pendingFailures > 0
                     && healthyStreak >= HEALTHY_STREAK_TO_CLEAR_SINGLE_FAILURE) {
                 pendingFailures = 0;
+                minObservedDeadIdleMs = Long.MAX_VALUE;
             }
         } else if ((nowElapsed - probeStartedElapsed) > MAX_PROBE_FAILURE_WINDOW_MS) {
             clearProbe();

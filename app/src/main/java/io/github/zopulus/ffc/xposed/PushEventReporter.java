@@ -58,10 +58,17 @@ final class PushEventReporter {
         worker.allowCoreThreadTimeOut(true);
     }
 
+    // Worker-only queue. Keep stable IDs until the provider acknowledges the transaction.
+    private static final ArrayDeque<Bundle> outbox = new ArrayDeque<>();
+    private static long retryAfter;
+    private static long retryDelay;
+    private static long observationTime;
+    private static int observationState;
     private static boolean scheduled;
     private static boolean pendingUiRefresh;
     private static volatile Context systemContext;
     private static ScheduledFuture<?> diagnosticsFuture;
+    private static ScheduledFuture<?> reconnectFollowUp;
     private static long diagnosticsDueElapsed = Long.MAX_VALUE;
     private static long lastDiagnostics = -BACKGROUND_DIAGNOSTICS_INTERVAL_MS;
     private static long lastPersistedObservationAt;
@@ -88,15 +95,14 @@ final class PushEventReporter {
     }
 
     private static synchronized void enqueue(Context context, Event event) {
-        if (systemContext == null && context != null) systemContext = context;
-        if (systemContext == null) return;
+        if (systemContext == null) systemContext = context;
         if (pending.size() == MAX_PENDING) pending.removeFirst();
         pending.addLast(event);
         if (!scheduled) {
             scheduled = true;
             worker.schedule(PushEventReporter::flush, FLUSH_DELAY_MS, TimeUnit.MILLISECONDS);
         }
-        if (!event.diagnostics) requestDiagnostics(systemContext, true);
+        requestDiagnostics(systemContext, true);
     }
 
     static void requestDiagnostics(Context context, boolean immediateEvent) {
@@ -105,16 +111,32 @@ final class PushEventReporter {
                 DIAGNOSTICS_SETTLE_MS);
     }
 
-    static void requestUiRefresh(Context context, boolean resetCache) {
-        synchronized (PushEventReporter.class) {
-            if (resetCache) clearDiagnosticCache();
-            pendingUiRefresh = true;
-            scheduleDiagnostics(context, UI_DIAGNOSTICS_COOLDOWN_MS, UI_SETTLE_MS);
-        }
+    static void onManagerRefresh(Context context, boolean resetCache) {
+        worker.execute(() -> {
+            if (resetCache) {
+                reportedDiagnostics.clear();
+                lastObservedConnection = null;
+                lastPersistedObservationAt = 0L;
+                observationTime = 0L;
+            }
+            retryAfter = 0;
+            retryDelay = 0;
+            if (!outbox.isEmpty()) drain(false);
+        });
+        requestUiRefresh(context);
     }
 
-    static void requestUiRefresh(Context context) {
-        requestUiRefresh(context, false);
+    static synchronized void requestUiRefresh(Context context) {
+        pendingUiRefresh = true;
+        scheduleDiagnostics(context, UI_DIAGNOSTICS_COOLDOWN_MS, UI_SETTLE_MS);
+    }
+
+    static synchronized void refreshAfterReconnect(Context context) {
+        requestUiRefresh(context);
+        // Queue the follow-up only after the first sample has had time to run.
+        if (reconnectFollowUp != null) reconnectFollowUp.cancel(false);
+        reconnectFollowUp = worker.schedule(() -> requestUiRefresh(context),
+                DIAGNOSTICS_SETTLE_MS, TimeUnit.MILLISECONDS);
     }
 
     private static synchronized void scheduleDiagnostics(Context context, long minIntervalMs, long settleMs) {
@@ -144,7 +166,7 @@ final class PushEventReporter {
         String dump = GmsBroadcastDump.read();
         int complete = dump.lastIndexOf('\n');
         if (complete < 0) {
-            if (uiRefresh) sendLinkStatusOnly(0L, 0);
+            if (uiRefresh) drain(true);
             return;
         }
         long now = System.currentTimeMillis();
@@ -164,9 +186,9 @@ final class PushEventReporter {
             }
         }
         if (parsed.connectedAtObservation() != null || !parsed.transitions().isEmpty()) {
-            Long prevBoot = peekReportedDiagnostic("b:connection-boundary");
+            Long prevBoot = reportedDiagnostics.get("b:connection-boundary");
             if (prevBoot == null || Math.abs(prevBoot - bootAt) > 2000L) {
-                markReportedDiagnostic("b:connection-boundary", bootAt);
+                reportedDiagnostics.put("b:connection-boundary", bootAt);
                 batch.add(new Event(bootAt, PushEvent.CONNECTION_BOUNDARY, null, "connection-boundary", 0, -1, true));
             }
         }
@@ -178,63 +200,30 @@ final class PushEventReporter {
             }
         }
         Boolean connected = parsed.connectedAtObservation();
-        int connState = 0;
         if (connected != null) {
-            connState = connected ? 1 : -1;
-            boolean checkpointDue;
-            synchronized (PushEventReporter.class) {
-                boolean stateChanged = !connected.equals(lastObservedConnection);
-                if (stateChanged) {
-                    batch.add(new Event(now, PushEvent.CONNECTION_OBSERVED, null, "connection-state-" + now, connState, -1, true));
-                    lastObservedConnection = connected;
-                }
-                checkpointDue = stateChanged || !batch.isEmpty()
-                        || lastPersistedObservationAt == 0L
-                        || Math.abs(now - lastPersistedObservationAt) >= OBSERVATION_CHECKPOINT_MS;
-                if (checkpointDue) lastPersistedObservationAt = now;
+            observationTime = now;
+            observationState = connected ? 1 : -1;
+            if (!connected.equals(lastObservedConnection)) {
+                batch.add(new Event(now, PushEvent.CONNECTION_OBSERVED, null,
+                        "connection-state-" + now, observationState, -1, true));
+                lastObservedConnection = connected;
             }
-            if (checkpointDue) {
-                batch.add(new Event(now, PushEvent.CONNECTION_OBSERVED, null, "connection-observation", connState, -1, true));
+            if (!batch.isEmpty() || lastPersistedObservationAt == 0L
+                    || Math.abs(now - lastPersistedObservationAt) >= OBSERVATION_CHECKPOINT_MS) {
+                lastPersistedObservationAt = now;
+                batch.add(new Event(now, PushEvent.CONNECTION_OBSERVED, null,
+                        "connection-observation", observationState, -1, true));
             }
         }
-        enqueueDiagnosticsBatch(batch, uiRefresh, now, connState);
+        if (!batch.isEmpty()) sendEvents(batch);
+        else if (uiRefresh || !outbox.isEmpty()) drain(uiRefresh);
     }
 
-    private static void enqueueDiagnosticsBatch(ArrayList<Event> items, boolean uiRefresh,
-                                                long observedAt, int connState) {
-        if (systemContext == null) return;
-        if (items.isEmpty()) {
-            if (uiRefresh) sendLinkStatusOnly(observedAt, connState);
-            return;
-        }
-        synchronized (PushEventReporter.class) {
-            for (Event event : items) {
-                if (pending.size() == MAX_PENDING) pending.removeFirst();
-                pending.addLast(event);
-            }
-        }
-        flushBatch(observedAt, connState);
-    }
-
-    private static synchronized Long peekReportedDiagnostic(String key) {
-        return reportedDiagnostics.get(key);
-    }
-
-    private static synchronized void markReportedDiagnostic(String key, long signature) {
-        reportedDiagnostics.put(key, signature);
-    }
-
-    private static synchronized boolean shouldReportDiagnostic(String key, long signature) {
+    private static boolean shouldReportDiagnostic(String key, long signature) {
         Long previous = reportedDiagnostics.get(key);
         if (previous != null && previous == signature) return false;
         reportedDiagnostics.put(key, signature);
         return true;
-    }
-
-    private static synchronized void clearDiagnosticCache() {
-        reportedDiagnostics.clear();
-        lastObservedConnection = null;
-        lastPersistedObservationAt = 0L;
     }
 
     private static MessageDigest newSha256() {
@@ -246,53 +235,64 @@ final class PushEventReporter {
     }
 
     private static void flush() {
-        flushBatch(0L, 0);
-    }
-
-    private static void flushBatch(long observedAt, int connState) {
-        ArrayList<Event> events = new ArrayList<>(PushEvent.BATCH_SIZE);
+        ArrayList<Event> events;
         synchronized (PushEventReporter.class) {
-            while (events.size() < PushEvent.BATCH_SIZE && !pending.isEmpty()) events.add(pending.removeFirst());
-            scheduled = !pending.isEmpty();
-            if (scheduled) worker.execute(PushEventReporter::flush);
+            events = new ArrayList<>(pending);
+            pending.clear();
+            scheduled = false;
         }
-        if (events.isEmpty()) return;
+        sendEvents(events);
+    }
+
+    private static void sendEvents(ArrayList<Event> events) {
         MessageDigest digest = newSha256();
-        ArrayList<Bundle> batch = new ArrayList<>(events.size());
-        for (Event event : events) batch.add(event.toBundle(digest));
-        Bundle extras = new Bundle();
-        extras.putParcelableArrayList("events", batch);
-        WifiHeartbeatFix.attachLinkStatus(systemContext, extras);
-        if (observedAt > 0L && connState != 0) {
-            extras.putLong("observedAt", observedAt);
-            extras.putInt("connectionState", connState);
+        for (Event event : events) {
+            if (outbox.size() == MAX_REPORTED_CACHE) outbox.removeFirst();
+            outbox.addLast(event.toBundle(digest));
         }
-        send(extras, true);
+        drain(false);
     }
 
-    private static void sendLinkStatusOnly(long observedAt, int connState) {
-        if (systemContext == null) return;
-        Bundle extras = new Bundle();
-        WifiHeartbeatFix.attachLinkStatus(systemContext, extras);
-        if (observedAt > 0L && connState != 0) {
-            extras.putLong("observedAt", observedAt);
-            extras.putInt("connectionState", connState);
+    private static void drain(boolean refresh) {
+        if (SystemClock.elapsedRealtime() < retryAfter || (outbox.isEmpty() && !refresh)) return;
+        Bundle status = new Bundle();
+        WifiHeartbeatFix.attachLinkStatus(systemContext, status);
+        if (observationTime > 0L) {
+            status.putLong("observedAt", observationTime);
+            status.putInt("connectionState", observationState);
         }
-        send(extras, false);
+        do {
+            int count = Math.min(outbox.size(), PushEvent.BATCH_SIZE);
+            Bundle extras = new Bundle(status);
+            if (count > 0) {
+                ArrayList<Bundle> batch = new ArrayList<>(count);
+                for (Bundle event : outbox) {
+                    batch.add(event);
+                    if (batch.size() == count) break;
+                }
+                extras.putParcelableArrayList("events", batch);
+            }
+            if (!send(extras)) {
+                // One short retry per outage. Subsequent attempts piggyback on new events or UI.
+                boolean firstFailure = retryDelay == 0L;
+                retryDelay = firstFailure ? 3000L
+                        : Math.min(BACKGROUND_DIAGNOSTICS_INTERVAL_MS, Math.max(60_000L, retryDelay * 2));
+                retryAfter = SystemClock.elapsedRealtime() + retryDelay;
+                if (firstFailure && count > 0) {
+                    worker.schedule(() -> drain(false), retryDelay, TimeUnit.MILLISECONDS);
+                }
+                return;
+            }
+            for (int i = 0; i < count; i++) outbox.removeFirst();
+            retryAfter = retryDelay = observationTime = 0;
+        } while (!outbox.isEmpty());
     }
 
-    private static void send(Bundle extras, boolean retry) {
+    private static boolean send(Bundle extras) {
         try {
-            Bundle result = systemContext.getContentResolver().call(PushEvent.URI, PushEvent.RECORD, null, extras);
-            if (result != null) return;
-        } catch (RuntimeException ignored) {
-            // Provider may be unavailable before unlock or while being updated.
-        }
-        if (retry) {
-            worker.schedule(() -> send(extras, false), 3, TimeUnit.SECONDS);
-        } else {
-            // Allow future diagnostics passes to backfill SQLite if delivery failed across retry.
-            clearDiagnosticCache();
+            return systemContext.getContentResolver().call(PushEvent.URI, PushEvent.RECORD, null, extras) != null;
+        } catch (RuntimeException unavailable) {
+            return false;
         }
     }
 

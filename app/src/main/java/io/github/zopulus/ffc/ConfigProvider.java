@@ -19,19 +19,14 @@ import io.github.zopulus.ffc.util.ProviderConfig;
 
 /** Only the module, system server and the scoped Battery process can read configuration. */
 public class ConfigProvider extends ContentProvider {
-    private volatile int cachedBatteryUid = -1;
-
     @Override public boolean onCreate() {
         ModuleService.INSTANCE.bindXposedService(getContext());
         return true;
     }
     private boolean isBattery(int uid) {
         if (uid < 1000) return false;
-        int cached = cachedBatteryUid;
-        if (cached >= 1000) return cached == uid;
         try {
             int resolved = getContext().getPackageManager().getPackageUid("com.oplus.battery", 0);
-            if (resolved >= 1000) cachedBatteryUid = resolved;
             return resolved == uid;
         } catch (Exception ignored) { return false; }
     }
@@ -45,8 +40,7 @@ public class ConfigProvider extends ContentProvider {
         MatrixCursor data = new MatrixCursor(new String[]{"key", "value"});
         if (!"/config".equals(uri.getPath())) return data;
         try {
-            String raw = ConfigFile.readRaw(getContext());
-            ConfigCodec.fromJson(new org.json.JSONObject(raw));
+            String raw = ConfigFile.readValidatedRaw(getContext());
             if (ConfigSchema.HOOK_SNAPSHOT.equals(selection)) {
                 // The unmodified file carries the baseline needed to replay offline edits.
                 data.addRow(new Object[]{ConfigSchema.HOOK_SNAPSHOT, raw});
@@ -60,9 +54,7 @@ public class ConfigProvider extends ContentProvider {
             long identity = Binder.clearCallingIdentity();
             try {
                 if (extras != null) {
-                    PushEventStore store = PushEventStore.get(getContext());
-                    store.updateLinkStatus(extras);
-                    store.write(extras.getParcelableArrayList("events", Bundle.class));
+                    PushEventStore.get(getContext()).record(extras, extras.getParcelableArrayList("events", Bundle.class));
                 }
                 return Bundle.EMPTY;
             } finally {

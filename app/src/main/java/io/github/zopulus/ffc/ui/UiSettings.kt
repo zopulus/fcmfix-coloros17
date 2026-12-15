@@ -41,6 +41,7 @@ internal data class SettingEntry(
     val summary: Int,
     val checked: Boolean,
     val onCheckedChange: (Boolean) -> Unit,
+    val infoTopic: InfoTopic? = null,
 )
 
 internal enum class SettingConfirmation(
@@ -84,7 +85,8 @@ internal fun settingsGroups(
         SettingEntry(
             R.drawable.ic_wifi_heartbeat, R.string.settings_wifi_heartbeat, R.string.settings_wifi_heartbeat_hint,
             checked = config.adaptiveWifiHeartbeat,
-            onCheckedChange = { onConfigChange(config.copy(adaptiveWifiHeartbeat = it)) }
+            onCheckedChange = { onConfigChange(config.copy(adaptiveWifiHeartbeat = it)) },
+            infoTopic = InfoTopic.WIFI_HEARTBEAT,
         )
     )),
     SettingGroup(

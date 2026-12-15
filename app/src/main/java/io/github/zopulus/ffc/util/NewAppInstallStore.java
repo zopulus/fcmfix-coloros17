@@ -44,7 +44,7 @@ public final class NewAppInstallStore {
                     context.sendBroadcast(new Intent(ConfigSchema.ACTION_UPDATE_CONFIG)
                             .addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY));
                     context.getContentResolver().notifyChange(
-                            android.net.Uri.parse("content://io.github.zopulus.ffc.provider/config"), null);
+                            android.net.Uri.parse("content://" + io.github.zopulus.ffc.xposed.XposedModule.SELF_PACKAGE_NAME + ".provider/config"), null);
                     ModuleService.INSTANCE.scheduleBackgroundSync();
                 } catch (Exception error) {
                     android.util.Log.w("fcmfix", "Saved installation could not notify observers", error);

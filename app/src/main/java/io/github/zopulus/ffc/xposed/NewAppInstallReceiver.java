@@ -33,7 +33,6 @@ public final class NewAppInstallReceiver extends XposedModule {
 
     @Override protected synchronized void onCanReadConfig() {
         if (registered) return;
-        // This callback can run from the superclass constructor, so initialize lazily.
         if (registration == null) {
             registration = new RetryingTask(NewAppInstallReceiver::schedule,
                     this::registerListener, 1000, 5000, 15000);
@@ -64,10 +63,16 @@ public final class NewAppInstallReceiver extends XposedModule {
                 ColorOs17Compat.onPackageChanged(target);
                 io.github.zopulus.ffc.util.IceboxUtils.onPackageChanged(target);
                 if (Intent.ACTION_PACKAGE_REMOVED.equals(intent.getAction())) {
-                    if (!replacing) EVENTS.execute(() -> reports.removed(target));
+                    if (!replacing) {
+                        OplusProxyFix.clearFcmDeliveryWindow(target);
+                        EVENTS.execute(() -> reports.removed(target));
+                    }
                     return;
                 }
                 if (!NewAppAutoAllow.isNewInstall(intent.getAction(), replacing)) return;
+                ConfigSnapshot snapshot = currentConfig();
+                if (snapshot != null && Boolean.FALSE.equals(snapshot.options.get(
+                        io.github.zopulus.ffc.util.ConfigSchema.KEY_AUTO_ALLOW_NEW_APPS))) return;
                 int uid = intent.getIntExtra(Intent.EXTRA_UID, -1);
                 if (uid < 0) return;
                 Bundle extras = new Bundle();

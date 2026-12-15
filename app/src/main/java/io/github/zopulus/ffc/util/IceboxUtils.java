@@ -38,15 +38,14 @@ public class IceboxUtils extends BroadcastReceiver {
      * StopApp (小黑屋), Hail (雹), Scene, and {@code pm disable-user} work seamlessly too.
      */
     public static boolean activateFrozenApp(Context context, String target, long minimumRevision) {
-        long start = SystemClock.elapsedRealtime();
-        long deadline = start + 1500;
-        if (isIceBoxInstalled(context) && activateBeforeDelivery(context, target, minimumRevision)) {
+        long deadline = SystemClock.elapsedRealtime() + 1500;
+        if (isIceBoxInstalled(context) && activateBeforeDelivery(context, target, minimumRevision, deadline)) {
             return true;
         }
+        AppState state = appState(context, target);
+        if (state != AppState.DISABLED) return state == AppState.ENABLED;
         long remaining = deadline - SystemClock.elapsedRealtime();
-        if (remaining <= 0 || appState(context, target) != AppState.DISABLED) {
-            return appState(context, target) == AppState.ENABLED;
-        }
+        if (remaining <= 0) return false;
         return ActivationGate.await(ACTIVATOR, () -> {
             if (SystemClock.elapsedRealtime() >= deadline) return false;
             long token = Binder.clearCallingIdentity();
@@ -66,8 +65,9 @@ public class IceboxUtils extends BroadcastReceiver {
     }
 
     /** System entry waits briefly while the module provider uses its own Ice Box grant. */
-    public static boolean activateBeforeDelivery(Context context, String target, long minimumRevision) {
-        long deadline = SystemClock.elapsedRealtime() + 1500;
+    private static boolean activateBeforeDelivery(Context context, String target, long minimumRevision, long deadline) {
+        long remaining = deadline - SystemClock.elapsedRealtime();
+        if (remaining <= 0) return false;
         return ActivationGate.await(ACTIVATOR, () -> {
             if (SystemClock.elapsedRealtime() >= deadline) return false;
             Bundle request = new Bundle();
@@ -76,9 +76,10 @@ public class IceboxUtils extends BroadcastReceiver {
             io.github.zopulus.ffc.xposed.RemoteConfigReport.attach(request);
             if (SystemClock.elapsedRealtime() >= deadline) return false;
             Bundle result = context.getContentResolver().call(
-                    Uri.parse("content://io.github.zopulus.ffc.provider"), "activateFrozenApp", target, request);
+                    Uri.parse("content://" + io.github.zopulus.ffc.xposed.XposedModule.SELF_PACKAGE_NAME + ".provider"),
+                    "activateFrozenApp", target, request);
             return result != null && result.getBoolean("enabled", false);
-        }, 1500);
+        }, remaining);
     }
     public final static int REQUEST_CODE = 0x2333;
     public final static String PACKAGE_NAME = "com.catchingnow.icebox";

@@ -1,6 +1,5 @@
 package io.github.zopulus.ffc.ui
 
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
@@ -88,7 +87,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.vectorResource
 import io.github.zopulus.ffc.R
@@ -101,6 +99,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.round
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import kotlinx.coroutines.launch
 import io.github.zopulus.ffc.FcmfixConfig
@@ -124,7 +123,7 @@ internal fun FcmfixApp(
     onConfigChange: (FcmfixConfig) -> Unit,
     onLauncherIconHiddenChange: (Boolean) -> Unit,
     onOpenDiagnostics: () -> Unit,
-    onOpenProject: () -> Unit,
+    onOpenAbout: () -> Unit,
     onReloadApps: () -> Unit,
     onReconnectFcm: () -> Unit,
     onClearStatistics: () -> Unit,
@@ -291,7 +290,7 @@ internal fun FcmfixApp(
                     },
                     onOpenApps = { coroutineScope.launch { pagerState.animateScrollToPage(MainTab.APPS.ordinal) } },
                     onOpenDiagnostics = onOpenDiagnostics,
-                    onOpenProject = onOpenProject
+                    onOpenAbout = onOpenAbout
                 )
                 MainTab.STATISTICS -> StatisticsPage(
                     snapshot = statistics,
@@ -343,7 +342,7 @@ private fun HomeScreen(
     onOpenApps: () -> Unit,
     onOpenStatistics: () -> Unit,
     onOpenDiagnostics: () -> Unit,
-    onOpenProject: () -> Unit
+    onOpenAbout: () -> Unit
 ) {
     var showHookDetails by rememberSaveable { mutableStateOf(false) }
     if (showHookDetails && state.failedHooks.isNotEmpty()) {
@@ -402,7 +401,7 @@ private fun HomeScreen(
                 HomeInfoItem(
                     icon = Icons.Outlined.Info,
                     title = stringResource(R.string.home_project),
-                    onClick = onOpenProject
+                    onClick = onOpenAbout
                 )
             )
         )
@@ -536,7 +535,7 @@ private fun HookDegradedCard(count: Int, onShowDetails: () -> Unit) {
             ),
             content = {
                 Text(
-                    stringResource(R.string.home_hook_degraded, count),
+                    pluralStringResource(R.plurals.home_hook_degraded, count, count),
                     style = MaterialTheme.typography.bodyMedium,
                 )
             },
@@ -812,11 +811,7 @@ private fun AppRow(
         interactionSource = interactionSource,
         colors = expressiveSegmentedColors(),
         leadingContent = {
-            Image(
-                bitmap = app.icon,
-                contentDescription = null,
-                modifier = Modifier.size(46.dp).clip(RoundedCornerShape(14.dp))
-            )
+            InstalledAppIcon(app, 46.dp, RoundedCornerShape(14.dp))
         },
         supportingContent = {
             Text(app.packageName, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -852,6 +847,12 @@ private fun SettingsScreen(
     onLauncherIconHiddenChange: (Boolean) -> Unit
 ) {
     var confirmation by rememberSaveable { mutableStateOf<SettingConfirmation?>(null) }
+    var activeInfo by rememberSaveable { mutableStateOf<InfoTopic?>(null) }
+    FeatureInfoDialog(
+        topic = activeInfo,
+        style = InterfaceStyle.MD3,
+        onDismiss = { activeInfo = null },
+    )
     confirmation?.let { request ->
         AlertDialog(
             onDismissRequest = { confirmation = null },
@@ -885,7 +886,14 @@ private fun SettingsScreen(
                     MaterialStylePreference(style, onStyleChange, index = 0, count = rowCount)
                 }
                 group.items.forEachIndexed { index, item ->
-                    key(item.title) { SettingRow(item, index + styleOffset, rowCount) }
+                    key(item.title) {
+                        SettingRow(
+                            item = item,
+                            index = index + styleOffset,
+                            count = rowCount,
+                            onShowInfo = { activeInfo = it },
+                        )
+                    }
                 }
             }
         }
@@ -974,7 +982,12 @@ private fun SettingsSection(title: String, content: @Composable () -> Unit) {
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun SettingRow(item: SettingEntry, index: Int, count: Int) {
+private fun SettingRow(
+    item: SettingEntry,
+    index: Int,
+    count: Int,
+    onShowInfo: (InfoTopic) -> Unit,
+) {
     val interactionSource = remember { MutableInteractionSource() }
     val haptics = LocalHapticFeedback.current
     SegmentedListItem(
@@ -1010,6 +1023,28 @@ private fun SettingRow(item: SettingEntry, index: Int, count: Int) {
                 }
             )
         },
-        content = { Text(stringResource(item.title), color = MaterialTheme.colorScheme.onSurface) }
+        content = {
+            val titleText = stringResource(item.title)
+            val topic = item.infoTopic
+            if (topic != null) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = titleText,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    InfoIconButton(
+                        style = InterfaceStyle.MD3,
+                        contentDescription = stringResource(topic.titleRes),
+                        onClick = { onShowInfo(topic) },
+                    )
+                }
+            } else {
+                Text(titleText, color = MaterialTheme.colorScheme.onSurface)
+            }
+        }
     )
 }

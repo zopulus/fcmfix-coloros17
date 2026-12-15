@@ -38,7 +38,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -51,12 +50,12 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -91,7 +90,6 @@ import io.github.zopulus.ffc.InstalledApp
 import io.github.zopulus.ffc.R
 import io.github.zopulus.ffc.stats.AppStatistics
 import io.github.zopulus.ffc.stats.BroadcastTime
-import io.github.zopulus.ffc.stats.PushTile
 import io.github.zopulus.ffc.stats.StatisticsBucket
 import io.github.zopulus.ffc.stats.StatisticsChart
 import io.github.zopulus.ffc.stats.CHART_COLUMNS
@@ -129,8 +127,10 @@ internal fun statisticsSummary(snapshot: StatisticsSnapshot): String {
     if (snapshot.error) return stringResource(R.string.stats_unavailable)
     if (snapshot.end == 0L) return stringResource(R.string.stats_loading)
     val current = snapshot.history.current ?: return stringResource(R.string.stats_summary_unknown)
-    return stringResource(if (current.connected) R.string.stats_summary_connected
-        else R.string.stats_summary_disconnected, snapshot.currentPushCount)
+    return pluralStringResource(
+        if (current.connected) R.plurals.stats_summary_connected else R.plurals.stats_summary_disconnected,
+        snapshot.currentPushCount, snapshot.currentPushCount,
+    )
 }
 
 internal fun Modifier.resetStatisticsOnBlankTap(
@@ -172,26 +172,24 @@ internal fun StatisticsPage(
         ChartColors(theme.surfaceBright, theme.onSurface, theme.onSurfaceVariant, theme.primary)
     }
     var selectedConnection by connectionSelection
+    var activeInfo by rememberSaveable { mutableStateOf<InfoTopic?>(null) }
     var dialogAppPkg by rememberSaveable { mutableStateOf<String?>(null) }
-    var showCouiAppDialog by remember { mutableStateOf(false) }
+    var retainedDialogApp by remember { mutableStateOf<AppStatistics?>(null) }
     var showAll by rememberSaveable { mutableStateOf(false) }
     val context = LocalContext.current
     val time = remember(context) { android.text.format.DateFormat.getTimeFormat(context) }
     val history = snapshot.history
     val session = history.displayed(selectedConnection)
-    val chart = remember(snapshot, session) {
-        when {
-            session == null || !session.connected -> null
-            session == history.current -> snapshot.currentChart ?: snapshot.chart(session)
-            else -> snapshot.chart(session)
-        }
+    val chart = when {
+        session == null || !session.connected -> null
+        session == history.current -> snapshot.currentChart
+        else -> remember(snapshot.events, session) { snapshot.chart(session) }
     }
     val recentApps = snapshot.recentApps
     val lookup = remember(apps) { apps.associateBy { it.packageName } }
     val available = snapshot.end != 0L && !snapshot.error
     val openAppDetails: (String) -> Unit = { pkg ->
         dialogAppPkg = pkg
-        showCouiAppDialog = true
     }
 
     page {
@@ -224,6 +222,7 @@ internal fun StatisticsPage(
                             ChartSectionHeader(
                                 title = stringResource(R.string.stats_connection_history),
                                 style = style,
+                                onInfoClick = { activeInfo = InfoTopic.CONNECTION_HISTORY },
                             )
                             ConnectionTimeline(history, selectedConnection, colors) { selectedConnection = it?.start }
                         }
@@ -314,22 +313,33 @@ internal fun StatisticsPage(
         }
     }
 
-    val selectedStats = recentApps.firstOrNull { it.packageName == dialogAppPkg }
-    if (selectedStats != null) {
-        AppStatisticsDialog(
-            app = selectedStats,
-            installed = lookup[selectedStats.packageName],
-            style = style,
-            colors = colors,
-            couiVisible = showCouiAppDialog,
-            onDismissRequest = {
-                if (style == InterfaceStyle.COUI) showCouiAppDialog = false else dialogAppPkg = null
-            },
-            onCouiDismissFinished = { dialogAppPkg = null },
-        )
-    } else if (dialogAppPkg != null) {
+    val selectedStats = dialogAppPkg?.let { pkg -> recentApps.firstOrNull { it.packageName == pkg } }
+    if (dialogAppPkg != null && selectedStats == null) {
         dialogAppPkg = null
     }
+    if (selectedStats != null && retainedDialogApp != selectedStats) {
+        retainedDialogApp = selectedStats
+    }
+    val dialogTarget = if (style == InterfaceStyle.COUI) retainedDialogApp else selectedStats
+    if (dialogTarget != null) {
+        AppStatisticsDialog(
+            app = dialogTarget,
+            installed = lookup[dialogTarget.packageName],
+            style = style,
+            colors = colors,
+            couiVisible = dialogAppPkg != null && selectedStats != null,
+            onDismissRequest = { dialogAppPkg = null },
+            onCouiDismissFinished = {
+                if (dialogAppPkg == null) retainedDialogApp = null
+            },
+        )
+    }
+
+    FeatureInfoDialog(
+        topic = activeInfo,
+        style = style,
+        onDismiss = { activeInfo = null },
+    )
 }
 
 @Composable
@@ -337,37 +347,54 @@ private fun ChartSectionHeader(
     title: String,
     style: InterfaceStyle,
     trailing: String? = null,
+    onInfoClick: (() -> Unit)? = null,
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (style == InterfaceStyle.COUI) {
-            CouiText(
-                text = title,
-                style = PreferenceCategoryDefaults.titleTextStyle(PreferenceCategoryTitleType.Small),
-                color = PreferenceCategoryDefaults.titleColor(PreferenceCategoryTitleType.Small),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (trailing != null) {
+        Row(
+            modifier = Modifier.weight(1f, fill = false),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            if (style == InterfaceStyle.COUI) {
+                CouiText(
+                    text = title,
+                    modifier = Modifier.weight(1f, fill = false),
+                    style = PreferenceCategoryDefaults.titleTextStyle(PreferenceCategoryTitleType.Small),
+                    color = PreferenceCategoryDefaults.titleColor(PreferenceCategoryTitleType.Small),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            } else {
+                Text(
+                    text = title,
+                    modifier = Modifier.weight(1f, fill = false),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (onInfoClick != null) {
+                InfoIconButton(
+                    style = style,
+                    contentDescription = title,
+                    onClick = onInfoClick,
+                )
+            }
+        }
+        if (trailing != null) {
+            if (style == InterfaceStyle.COUI) {
                 CouiText(
                     text = trailing,
                     style = COUITheme.textStyles.caption,
                     color = COUITheme.colorScheme.labelTertiary,
                     maxLines = 1,
                 )
-            }
-        } else {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (trailing != null) {
+            } else {
                 Text(
                     text = trailing,
                     style = MaterialTheme.typography.labelSmall,
@@ -432,7 +459,7 @@ private fun LinkStatusCard(
     val summaryText = if (linkLabelRes != null) {
         stringResource(linkLabelRes)
     } else {
-        stringResource(R.string.stats_pushes_count, snapshot.currentPushCount)
+        pluralStringResource(R.plurals.stats_pushes_count, snapshot.currentPushCount, snapshot.currentPushCount)
     }
     val buttonLabel = stringResource(
         if (reconnecting) R.string.stats_reconnecting else R.string.action_reconnect
@@ -516,8 +543,8 @@ private fun RecentAppRowsCoui(
                 val name = installed?.label ?: app.packageName
                 ArrowPreference(
                     title = name,
-                    summary = stringResource(R.string.stats_app_summary, app.pushes, time.clock(app.lastPush)),
-                    startAction = { AppIcon(installed?.icon, name, colors, 40.dp, iconShape) },
+                    summary = pluralStringResource(R.plurals.stats_app_summary, app.pushes, app.pushes, time.clock(app.lastPush)),
+                    startAction = { AppIcon(installed, name, colors, 40.dp, iconShape) },
                     onClick = { onOpen(app.packageName) },
                 )
             }
@@ -551,10 +578,10 @@ private fun RecentAppRowsMd3(
                     shapes = ListItemDefaults.segmentedShapes(index, records.size),
                     interactionSource = interactionSource,
                     colors = expressiveSegmentedColors(),
-                    leadingContent = { AppIcon(installed?.icon, name, colors, 46.dp, iconShape) },
+                    leadingContent = { AppIcon(installed, name, colors, 46.dp, iconShape) },
                     supportingContent = {
                         Text(
-                            stringResource(R.string.stats_app_summary, app.pushes, time.clock(app.lastPush)),
+                            pluralStringResource(R.plurals.stats_app_summary, app.pushes, app.pushes, time.clock(app.lastPush)),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -582,7 +609,7 @@ private fun AppStatisticsDialog(
     val name = installed?.label ?: app.packageName
     val average = app.broadcastTime.averageMillis
     val delayLine = if (average == null) stringResource(R.string.stats_no_delay)
-    else stringResource(R.string.stats_average, formatDelay(average), app.broadcastTime.samples)
+    else pluralStringResource(R.plurals.stats_average, app.broadcastTime.samples, formatDelay(average), app.broadcastTime.samples)
     val unclassified = app.pushes - app.accepted - app.failures
     val detailsText = buildString {
         if (installed != null) appendLine(app.packageName)
@@ -620,7 +647,7 @@ private fun AppStatisticsDialog(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    AppIcon(installed?.icon, name, colors, 36.dp, RoundedCornerShape(10.dp))
+                    AppIcon(installed, name, colors, 36.dp, RoundedCornerShape(10.dp))
                     Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             },
@@ -648,9 +675,9 @@ private fun MoreAppsButton(style: InterfaceStyle, onClick: () -> Unit) {
     }
 }
 
-private data class ChartSelection(val column: Int, val packageName: String? = null, val tileIndex: Int = 0) {
-    fun matches(column: Int, tile: PushTile): Boolean =
-        this.column == column && packageName == tile.app.packageName && tileIndex == tile.index
+private data class ChartSelection(val column: Int, val packageName: String? = null) {
+    fun matches(column: Int, app: AppStatistics): Boolean =
+        this.column == column && packageName == app.packageName
 }
 
 private fun findDelayPoint(points: List<Offset?>, tap: Offset, radius: Float): Int? {
@@ -677,9 +704,16 @@ private fun DistributionChart(
     colors: ChartColors,
 ) {
     var selection by remember(session?.start, selectedConnection) { mutableStateOf<ChartSelection?>(null) }
+    androidx.compose.runtime.LaunchedEffect(chart) {
+        val selected = selection ?: return@LaunchedEffect
+        val bucket = chart?.buckets?.getOrNull(selected.column)
+        val visible = if (selected.packageName == null) bucket?.broadcastTime?.averageMillis != null
+        else bucket?.apps?.any { it.packageName == selected.packageName } == true
+        if (!visible) selection = null
+    }
     BackHandler(enabled = selection != null) { selection = null }
     BoxWithConstraints(
-        Modifier.fillMaxWidth().padding(end = 4.dp).pointerInput(session?.start, selectedConnection) {
+        Modifier.fillMaxWidth().padding(end = 4.dp).pointerInput(chart, selectedConnection) {
             detectTapGestures { selection = null }
         },
     ) {
@@ -725,7 +759,7 @@ private fun DistributionChart(
                                 }
                             }
                         }
-                        Box(Modifier.width(plotWidth).height(plotHeight).pointerInput(points, session.start, selectedConnection) {
+                        Box(Modifier.width(plotWidth).height(plotHeight).pointerInput(points, chart, selectedConnection) {
                             awaitEachGesture {
                                 val down = awaitFirstDown(pass = PointerEventPass.Initial)
                                 // A visible dot can overlap a tile at the bottom of the plot.
@@ -747,6 +781,19 @@ private fun DistributionChart(
                                     }
                                 }
                             }
+                        }.semantics {
+                            val actions = buildList {
+                                points.forEachIndexed { column, point ->
+                                    if (point != null) {
+                                        val bucket = chart.buckets[column]
+                                        add(CustomAccessibilityAction(formatBucketRange(bucket)) {
+                                            selection = ChartSelection(column)
+                                            true
+                                        })
+                                    }
+                                }
+                            }
+                            if (actions.isNotEmpty()) customActions = actions
                         }) {
                             Canvas(Modifier.matchParentSize()) {
                                 for (tick in 0..CHART_STEPS) {
@@ -763,26 +810,27 @@ private fun DistributionChart(
                                         horizontalAlignment = Alignment.CenterHorizontally,
                                         verticalArrangement = Arrangement.Bottom,
                                     ) {
-                                        val visible = if (bucket.tiles.size > CHART_ROWS) CHART_ROWS - 1 else bucket.tiles.size
-                                        val overflow = bucket.tiles.size - visible
+                                        val visible = if (bucket.apps.size > CHART_ROWS) CHART_ROWS - 1 else bucket.apps.size
+                                        val overflow = bucket.apps.size - visible
                                         if (overflow > 0) {
                                             Box(Modifier.fillMaxWidth().height(iconSize), contentAlignment = Alignment.Center) {
                                                 StatText("+$overflow", colors.muted, maxLines = 1, compact = true)
                                             }
                                         }
+                                        // bucket.apps[0] has the highest push count and is emitted last so it sits at the very bottom.
                                         for (index in visible - 1 downTo 0) {
-                                            val tile = bucket.tiles[index]
-                                            key(tile.app.packageName, tile.index) {
-                                                val selected = selection?.matches(column, tile) == true
+                                            val app = bucket.apps[index]
+                                            key(app.packageName) {
+                                                val selected = selection?.matches(column, app) == true
                                                 ChartAppIcon(
-                                                    tile = tile,
-                                                    installed = apps[tile.app.packageName],
+                                                    app = app,
+                                                    installed = apps[app.packageName],
                                                     colors = colors,
                                                     iconSize = iconSize,
                                                     selected = selected,
-                                                    onDismiss = { if (selection?.matches(column, tile) == true) selection = null },
+                                                    onDismiss = { if (selection?.matches(column, app) == true) selection = null },
                                                     onSelect = {
-                                                        selection = ChartSelection(column, tile.app.packageName, tile.index)
+                                                        selection = ChartSelection(column, app.packageName)
                                                     },
                                                 )
                                             }
@@ -804,27 +852,23 @@ private fun DistributionChart(
                                     previous = point
                                 }
                             }
-                            points.forEachIndexed { column, point ->
-                                if (point == null) return@forEachIndexed
-                                val bucket = chart.buckets[column]
-                                val pointSelection = ChartSelection(column)
+                            val selectedPointCol = selection?.takeIf { it.packageName == null }?.column
+                            val selectedPoint = selectedPointCol?.let { points.getOrNull(it) }
+                            if (selectedPointCol != null && selectedPoint != null) {
+                                val bucket = chart.buckets[selectedPointCol]
+                                val range = remember(bucket) { formatBucketRange(bucket) }
                                 Box(
                                     Modifier.align(Alignment.TopStart).offset {
                                         val inset = 2.dp.roundToPx()
-                                        IntOffset(point.x.roundToInt() - inset, point.y.roundToInt() - inset)
-                                    }.size(4.dp).semantics {
-                                        contentDescription = formatBucketRange(bucket)
-                                        onClick {
-                                            selection = pointSelection
-                                            true
-                                        }
-                                    },
+                                        IntOffset(selectedPoint.x.roundToInt() - inset, selectedPoint.y.roundToInt() - inset)
+                                    }.size(4.dp),
                                 ) {
-                                    if (selection == pointSelection) {
-                                        val range = remember(bucket) { formatBucketRange(bucket) }
-                                        ChartDetailsPopup(colors, onDismiss = { if (selection == pointSelection) selection = null }) {
-                                            ColumnInfo(bucket, range, colors)
+                                    ChartDetailsPopup(colors, onDismiss = {
+                                        if (selection?.column == selectedPointCol && selection?.packageName == null) {
+                                            selection = null
                                         }
+                                    }) {
+                                        ColumnInfo(bucket, range, colors)
                                     }
                                 }
                             }
@@ -865,7 +909,7 @@ private fun ConnectionTimeline(
     val segments = remember(history) {
         history.recent.map { span ->
             val left = (maxOf(history.start, span.start) - history.start) / duration
-            val right = (span.end - history.start) / duration
+            val right = (minOf(span.end, history.end) - history.start) / duration
             TimelineSegment(span, left, right)
         }
     }
@@ -976,7 +1020,7 @@ private fun timelineLabelOffsets(
 
 @Composable
 private fun ChartAppIcon(
-    tile: PushTile,
+    app: AppStatistics,
     installed: InstalledApp?,
     colors: ChartColors,
     iconSize: Dp,
@@ -984,9 +1028,8 @@ private fun ChartAppIcon(
     onDismiss: () -> Unit,
     onSelect: () -> Unit,
 ) {
-    val app = tile.app
     val label = installed?.label ?: app.packageName
-    val description = stringResource(R.string.stats_tile_description, label, tile.count)
+    val description = pluralStringResource(R.plurals.stats_tile_description, app.pushes, label, app.pushes)
 
     Box(
         Modifier.widthIn(max = iconSize).fillMaxWidth().aspectRatio(1f).clip(chartIconShape)
@@ -996,7 +1039,7 @@ private fun ChartAppIcon(
             .semantics { contentDescription = description },
         contentAlignment = Alignment.Center,
     ) {
-        AppIcon(installed?.icon, label, colors, iconSize, chartIconShape)
+        AppIcon(installed, label, colors, iconSize, chartIconShape)
         if (selected) {
             ChartDetailsPopup(colors, onDismiss) {
                 AppInfo(app, installed, colors)
@@ -1074,7 +1117,7 @@ private fun BroadcastInfo(
         StatText(stringResource(R.string.stats_failure_count, failures), colors.text)
         val average = broadcastTime.averageMillis
         StatText(if (average == null) stringResource(R.string.stats_no_delay)
-            else stringResource(R.string.stats_average, formatDelay(average), broadcastTime.samples), colors.muted)
+            else pluralStringResource(R.plurals.stats_average, broadcastTime.samples, formatDelay(average), broadcastTime.samples), colors.muted)
         val unclassified = pushes - successes - failures
         if (unclassified > 0) StatText(stringResource(R.string.stats_unclassified, unclassified), colors.muted)
     }
@@ -1082,12 +1125,13 @@ private fun BroadcastInfo(
 
 @Composable
 private fun AppIcon(
-    bitmap: ImageBitmap?,
+    installed: InstalledApp?,
     label: String,
     colors: ChartColors,
     size: Dp,
     shape: Shape = CircleShape,
 ) {
+    val bitmap = installed?.let { AppIcons.bitmap(it) }
     if (bitmap != null) {
         Image(bitmap, contentDescription = null, modifier = Modifier.size(size).clip(shape))
     } else {

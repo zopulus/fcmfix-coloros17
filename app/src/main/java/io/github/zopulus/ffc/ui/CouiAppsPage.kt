@@ -1,6 +1,5 @@
 package io.github.zopulus.ffc.ui
 
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListScope
@@ -12,7 +11,6 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
@@ -233,11 +231,7 @@ private fun LazyListScope.couiAppItems(
                 modifier = Modifier.padding(horizontal = 16.dp).appListCardSurface(position),
                 cardListPosition = position,
                 startAction = {
-                    Image(
-                        bitmap = app.icon,
-                        modifier = Modifier.size(40.dp).clip(RoundedCornerShape(10.dp)),
-                        contentDescription = null,
-                    )
+                    InstalledAppIcon(app, 40.dp, RoundedCornerShape(10.dp))
                 },
             )
         }

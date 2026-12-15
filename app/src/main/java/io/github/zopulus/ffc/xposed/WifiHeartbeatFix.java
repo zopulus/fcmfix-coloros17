@@ -58,11 +58,14 @@ public class WifiHeartbeatFix extends XposedModule {
         out.putInt("transport", transport);
     }
 
+    // Runs under the host system UID; the APK manifest does not govern this call.
+    @android.annotation.SuppressLint("MissingPermission")
     private static int resolveTransport(Context sysContext, WifiHeartbeatFix active) {
         if (active != null && active.currentWifiHandle() != 0L) {
             return TRANSPORT_WIFI;
         }
-        if (sysContext == null) return TRANSPORT_UNKNOWN;
+        if (sysContext == null || sysContext.checkSelfPermission(android.Manifest.permission.ACCESS_NETWORK_STATE)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) return TRANSPORT_UNKNOWN;
         try {
             ConnectivityManager cm = sysContext.getSystemService(ConnectivityManager.class);
             if (cm == null) return TRANSPORT_UNKNOWN;
@@ -106,10 +109,13 @@ public class WifiHeartbeatFix extends XposedModule {
         if (changed && isBootComplete) PushEventReporter.requestUiRefresh(context);
     }
 
+    // Runs under the host system UID; the APK manifest does not govern this call.
+    @android.annotation.SuppressLint("MissingPermission")
     private void ensureNetworkCallbackRegistered() {
         if (networkCallbackRegistered) return;
         Context sysContext = context;
-        if (sysContext == null) return;
+        if (sysContext == null || sysContext.checkSelfPermission(android.Manifest.permission.ACCESS_NETWORK_STATE)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) return;
         synchronized (this) {
             if (networkCallbackRegistered) return;
             try {

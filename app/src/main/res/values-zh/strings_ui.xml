@@ -18,6 +18,7 @@
     <string name="home_abi_page_size">%1$s (%2$dK)</string>
     <string name="home_fcm">FCM 应用唤醒</string>
     <string name="home_diagnostics">Google Play 服务诊断</string>
+    <string name="home_diagnostics_unavailable">无法打开 Google Play 服务诊断页面</string>
     <string name="home_project">关于 Fcmfix</string>
     <string name="apps_count">%1$d / %2$d 个已开启</string>
     <string name="apps_count_refresh">%1$d / %2$d 个已开启 · 刷新中</string>
@@ -48,6 +49,7 @@
     <string name="settings_style_coui">COUI</string>
     <string name="settings_wifi_heartbeat">Wi-Fi 断连自适应心跳</string>
     <string name="settings_wifi_heartbeat_hint">检测到当前 Wi-Fi 空闲静默断连时自动收紧 FCM 心跳周期</string>
+    <string name="settings_wifi_heartbeat_info">当 Wi-Fi 因 NAT 超时较短，导致反复空闲断连时收紧心跳以保持 FCM 长连接。</string>
     <string name="settings_notifications">应用唤醒与通知</string>
     <string name="settings_new_apps">自动放行新应用</string>
     <string name="settings_new_apps_hint">新安装的 FCM 应用默认开启</string>
@@ -60,12 +62,18 @@
     <string name="settings_hide_launcher_hint">隐藏启动器中的 Fcmfix 图标，不影响模块运行</string>
     <string name="settings_hide_confirm">隐藏桌面图标？</string>
     <string name="settings_hide_confirm_hint">隐藏后，可从 LSPosed 模块页面打开 Fcmfix，在设置中关闭此选项即可恢复桌面图标。</string>
+    <string name="settings_launcher_toggle_failed">无法更改桌面图标状态</string>
+    <string name="settings_default_save_failed">默认设置保存失败，请重新打开页面重试</string>
+    <string name="settings_save_failed">设置保存失败，请重试</string>
     <string name="action_cancel">取消</string>
     <string name="action_close">关闭</string>
+    <string name="action_got_it">知道了</string>
     <string name="action_clear">清空</string>
     <string name="action_reconnect">重连</string>
     <string name="action_hide">隐藏</string>
-    <string name="home_hook_degraded">检测到 %1$d 项系统兼容拦截未生效</string>
+    <plurals name="home_hook_degraded">
+        <item quantity="other">检测到 %1$d 项系统兼容拦截未生效</item>
+    </plurals>
     <string name="home_hook_details">详情</string>
     <string name="home_hook_dialog_title">系统兼容自检详情</string>
     <string name="nav_statistics">统计</string>
@@ -74,10 +82,13 @@
     <string name="stats_reconnecting">重连中</string>
     <string name="stats_connected_short">已连接</string>
     <string name="stats_disconnected_short">已断连</string>
-    <string name="stats_pushes_count">当前连接推送 %1$d 次</string>
+    <plurals name="stats_pushes_count">
+        <item quantity="other">当前连接推送 %1$d 次</item>
+    </plurals>
     <string name="stats_clear">清空统计记录</string>
     <string name="stats_clear_confirm">清空统计记录？</string>
     <string name="stats_clear_confirm_hint">将清空已记录的推送与连接历史，并从当前时刻重新统计。</string>
+    <string name="stats_clear_failed">无法清空统计记录</string>
     <string name="stats_cleared">已清空统计记录</string>
     <string name="stats_link_wifi_default">Wi-Fi · 默认心跳周期</string>
     <string name="stats_link_wifi_disabled">Wi-Fi · 自适应心跳已关闭</string>
@@ -89,12 +100,18 @@
     <string name="stats_link_offline">当前网络未连接</string>
     <string name="stats_loading">正在加载统计…</string>
     <string name="stats_unavailable">暂时无法读取统计</string>
-    <string name="stats_summary_connected">已连接 · 推送 %1$d 次</string>
-    <string name="stats_summary_disconnected">已断连 · 推送 %1$d 次</string>
+    <plurals name="stats_summary_connected">
+        <item quantity="other">已连接 · 推送 %1$d 次</item>
+    </plurals>
+    <plurals name="stats_summary_disconnected">
+        <item quantity="other">已断连 · 推送 %1$d 次</item>
+    </plurals>
     <string name="stats_summary_unknown">连接状态未知</string>
     <string name="stats_recent_apps">最近推送应用</string>
     <string name="stats_no_recent_apps">暂无推送广播</string>
-    <string name="stats_app_summary">%1$d 次广播 · %2$s</string>
+    <plurals name="stats_app_summary">
+        <item quantity="other">%1$d 次广播 · %2$s</item>
+    </plurals>
     <string name="stats_unclassified">结果未知 %1$d 次</string>
     <string name="stats_delay_milliseconds">%1$d 毫秒</string>
     <string name="stats_delay_seconds">%1$s 秒</string>
@@ -102,13 +119,47 @@
     <string name="stats_success_count">广播成功 %1$d 次</string>
     <string name="stats_failure_count">广播失败 %1$d 次</string>
     <string name="stats_no_delay">暂无 FCM Diagnostics 广播耗时</string>
-    <string name="stats_average">平均广播耗时 %1$s（%2$d 条样本）</string>
-    <string name="stats_tile_description">%1$s，%2$d 条广播</string>
+    <plurals name="stats_average">
+        <item quantity="other">平均广播耗时 %1$s（%2$d 条样本）</item>
+    </plurals>
+    <plurals name="stats_tile_description">
+        <item quantity="other">%1$s，%2$d 条广播</item>
+    </plurals>
     <string name="stats_chart_distribution">推送分布</string>
     <string name="stats_chart_latency_unit">耗时 (ms)</string>
     <string name="stats_connection_unavailable">暂无连接记录</string>
     <string name="stats_connection_history">连接状态</string>
+    <string name="stats_connection_history_info">最近 6 小时（不足则从开机算起）的 FCM 连接记录。</string>
     <string name="stats_current_connection">回到当前 FCM 连接</string>
     <string name="stats_connected">FCM 已连接</string>
     <string name="stats_disconnected">FCM 已断连</string>
+    <string name="action_back">返回</string>
+    <string name="about_title">关于</string>
+    <string name="about_version">版本：%1$s（%2$d）</string>
+    <string name="about_open_source_and_sponsor">开源与赞助</string>
+    <string name="about_sponsor_desc">免费开源，纯粹无广。本项目基于上游 fcmfix 针对 ColorOS 17 持续适配维护，如果它帮到了你，欢迎点亮一颗 Star，或在爱发电请维护者喝杯咖啡，支持后续系统适配与界面打磨。</string>
+    <string name="about_github">GitHub</string>
+    <string name="about_repo_button">开源仓库</string>
+    <string name="about_afdian">爱发电</string>
+    <string name="about_sponsor_button">赞助支持</string>
+    <string name="about_version_and_license">版本与许可</string>
+    <string name="about_check_update">检查更新</string>
+    <string name="about_checking_update">正在检查…</string>
+    <string name="about_auto_check_update">启动时自动检查更新</string>
+    <string name="about_licenses">开源协议</string>
+    <string name="about_licenses_summary">本项目、上游来源与第三方组件声明</string>
+    <string name="about_update_found">发现新版本 %1$s</string>
+    <string name="about_update_default_notes">检测到仓库发布了新版本，建议前往下载更新。</string>
+    <string name="about_update_later">稍后</string>
+    <string name="about_update_now">前往更新</string>
+    <string name="about_up_to_date">当前已是最新版本</string>
+    <string name="about_no_release">暂未检测到已发布的正式版本</string>
+    <string name="about_check_failed">检查更新失败：%1$s</string>
+    <string name="oss_project_group">本项目与上游</string>
+    <string name="oss_third_party_group">第三方开源组件</string>
+    <string name="oss_project_summary">Copyright © 2026 zopulus</string>
+    <string name="oss_mit_dialog_title">MIT 开源许可协议</string>
+    <string name="oss_project_home">项目主页</string>
+    <string name="oss_visit_repo">访问仓库</string>
+    <string name="oss_meta_format">开源协议：%1$s  ·  作者：%2$s</string>
 </resources>

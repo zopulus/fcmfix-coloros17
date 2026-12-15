@@ -29,8 +29,8 @@ public final class PushEventStore extends SQLiteOpenHelper {
     private final SharedPreferences metaPrefs;
     private final CopyOnWriteArrayList<Runnable> observers = new CopyOnWriteArrayList<>();
     private final AtomicLong writeSequence = new AtomicLong(1L);
-    private volatile long lastPruneAt;
-    private volatile long clearedAt;
+    private long lastPruneAt;
+    private long clearedAt;
     private volatile LinkStatus linkStatus = new LinkStatus(-1, true, 0, 0L, 0);
 
     public record LinkStatus(int transport, boolean heartbeatEnabled, int heartbeatTier,
@@ -46,13 +46,6 @@ public final class PushEventStore extends SQLiteOpenHelper {
         setWriteAheadLoggingEnabled(true);
         metaPrefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         clearedAt = metaPrefs.getLong(KEY_CLEARED_AT, 0L);
-    }
-
-    @Override public void onConfigure(SQLiteDatabase db) {
-        super.onConfigure(db);
-        try (Cursor ignored = db.rawQuery("PRAGMA journal_size_limit = 65536", null)) {
-            // Cap persistent WAL file size at 64 KB instead of Android's 512 KB default.
-        }
     }
 
     @Override public void onCreate(SQLiteDatabase db) {
@@ -114,11 +107,28 @@ public final class PushEventStore extends SQLiteOpenHelper {
         return linkStatus;
     }
 
-    public void updateLinkStatus(Bundle extras) {
-        if (extras == null || !extras.containsKey("transport")) return;
+    public synchronized void record(Bundle extras, ArrayList<Bundle> batch) {
+        long now = System.currentTimeMillis();
+        if (clearedAt > now + CLOCK_SKEW_TOLERANCE_MS) {
+            clearedAt = now;
+            metaPrefs.edit().putLong(KEY_CLEARED_AT, now).apply();
+        }
+        boolean changed = write(batch, now);
+        boolean linkChanged = updateLinkStatus(extras, now);
+        if (changed) writeSequence.incrementAndGet();
+        if (changed || linkChanged) observers.forEach(Runnable::run);
+    }
+
+    private boolean updateLinkStatus(Bundle extras, long now) {
+        if (!extras.containsKey("transport")) return false;
         LinkStatus current = linkStatus;
-        long observedAt = extras.containsKey("observedAt")
-                ? extras.getLong("observedAt", 0L) : current.observedAt();
+        long observedAt = extras.getLong("observedAt", 0L);
+        // Retries may arrive out of order, including across a manual clear.
+        if (observedAt > 0L && (observedAt < clearedAt || observedAt > now + CLOCK_SKEW_TOLERANCE_MS
+                || (observedAt < current.observedAt() && current.observedAt() <= now + CLOCK_SKEW_TOLERANCE_MS))) {
+            return false;
+        }
+        if (observedAt == 0L) observedAt = current.observedAt();
         int connectionState = extras.containsKey("connectionState")
                 ? extras.getInt("connectionState", 0) : current.connectionState();
         LinkStatus next = new LinkStatus(
@@ -127,48 +137,30 @@ public final class PushEventStore extends SQLiteOpenHelper {
                 extras.getInt("heartbeatTier", 0),
                 observedAt,
                 connectionState);
-        if (!next.equals(current)) {
-            linkStatus = next;
-            observers.forEach(Runnable::run);
-        }
+        if (next.equals(current)) return false;
+        linkStatus = next;
+        return true;
     }
 
-    public void clear() {
+    public synchronized void clear() {
         long now = System.currentTimeMillis();
+        getWritableDatabase().delete(TABLE, null, null);
         clearedAt = now;
         metaPrefs.edit().putLong(KEY_CLEARED_AT, now).apply();
         LinkStatus current = linkStatus;
         linkStatus = new LinkStatus(current.transport(), current.heartbeatEnabled(), current.heartbeatTier(), 0L, 0);
-        SQLiteDatabase db = getWritableDatabase();
-        db.beginTransaction();
-        try {
-            db.delete(TABLE, null, null);
-            db.setTransactionSuccessful();
-        } finally {
-            db.endTransaction();
-        }
-        try (Cursor ignored = db.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null)) {
-            // Reclaim WAL space immediately when user clears statistics.
-        }
         writeSequence.incrementAndGet();
         observers.forEach(Runnable::run);
     }
 
-    public void write(ArrayList<Bundle> batch) {
-        if (batch == null || batch.isEmpty() || batch.size() > PushEvent.BATCH_SIZE) return;
-        long now = System.currentTimeMillis();
-        long minTime = clearedAt;
-        if (minTime > now + CLOCK_SKEW_TOLERANCE_MS) {
-            minTime = now;
-            clearedAt = now;
-            metaPrefs.edit().putLong(KEY_CLEARED_AT, now).apply();
-        }
+    private boolean write(ArrayList<Bundle> batch, long now) {
+        if (batch == null || batch.isEmpty() || batch.size() > PushEvent.BATCH_SIZE) return false;
         SQLiteDatabase db = getWritableDatabase();
         boolean changed = false;
         db.beginTransaction();
         try {
-            for (Bundle event : batch) changed |= insert(db, event, now, minTime);
-            if (now - lastPruneAt >= PRUNE_INTERVAL_MS) {
+            for (Bundle event : batch) changed |= insert(db, event, now, clearedAt);
+            if (now < lastPruneAt || now - lastPruneAt >= PRUNE_INTERVAL_MS) {
                 lastPruneAt = now;
                 changed |= db.delete(TABLE, "time < ?", new String[]{Long.toString(now - PushEvent.HISTORY_MS)}) > 0;
                 if (DatabaseUtils.queryNumEntries(db, TABLE) > MAX_ROWS) {
@@ -181,10 +173,7 @@ public final class PushEventStore extends SQLiteOpenHelper {
         } finally {
             db.endTransaction();
         }
-        if (changed) {
-            writeSequence.incrementAndGet();
-            observers.forEach(Runnable::run);
-        }
+        return changed;
     }
 
     private static boolean insert(SQLiteDatabase db, Bundle event, long now, long minTime) {

@@ -7,7 +7,7 @@
     <uses-permission
         android:name="android.permission.QUERY_ALL_PACKAGES"
         tools:ignore="QueryAllPackagesPermission" />
-    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+    <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="com.catchingnow.icebox.SDK" />
 
     <application
@@ -42,13 +42,6 @@
             </intent-filter>
         </activity-alias>
         <receiver android:name=".util.IceboxUtils" android:exported="false" />
-        <receiver
-            android:name=".BootCompletedReceiver"
-            android:exported="false">
-            <intent-filter>
-                <action android:name="android.intent.action.BOOT_COMPLETED" />
-            </intent-filter>
-        </receiver>
         <provider
             android:name=".ConfigProvider"
             android:authorities="${applicationId}.provider"
@@ -56,10 +49,10 @@
         <provider
             android:name="androidx.startup.InitializationProvider"
             android:authorities="${applicationId}.androidx-startup"
-            tools:node="remove" />
+            tools:ignore="MissingClass" tools:node="remove" />
         <receiver
             android:name="androidx.profileinstaller.ProfileInstallReceiver"
-            tools:node="remove" />
+            tools:ignore="MissingClass" tools:node="remove" />
     </application>
 
 </manifest>

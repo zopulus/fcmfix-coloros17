@@ -85,6 +85,7 @@ public class OplusDeviceIdleFix extends XposedModule {
         printLog("Oplus deep-sleep wakeup alarm protection active (always enabled)");
     }
 
+    @SuppressWarnings("unchecked")
     private void startHook() {
         Class<?> helperClass = XposedHelpers.findClassIfExists(
                 OPLUS_DEVICE_IDLE_HELPER, classLoader);

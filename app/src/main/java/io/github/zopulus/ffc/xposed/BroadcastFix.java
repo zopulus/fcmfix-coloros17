@@ -157,9 +157,8 @@ public class BroadcastFix extends XposedModule {
                     scopeCleanup = FcmTrust.enter(null, -1);
                 }
                 if (chain.getArg(intentIndex) instanceof Intent intent) {
-                    if (entry && OplusGoogleNetworkFix.clearGoogleRestrictBroadcastIfNeeded(intent)) {
-                        if (scopeCleanup == null) return chain.proceed();
-                    } else if (isBootComplete && FcmTrust.isDeliveryBroadcast(intent.getAction())) {
+                    if (entry) OplusGoogleNetworkFix.clearGoogleRestrictBroadcastIfNeeded(intent);
+                    if (isBootComplete && FcmTrust.isDeliveryBroadcast(intent.getAction())) {
                         String target = explicitTarget(intent);
                         if (target != null) {
                             if (entry) {

@@ -1,14 +1,18 @@
 package io.github.zopulus.ffc.ui
 
 import androidx.annotation.DrawableRes
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.Role
@@ -64,6 +68,7 @@ private fun CouiSettingsPage(
 ) {
     var confirmation by remember { mutableStateOf<SettingConfirmation?>(null) }
     var showConfirmation by remember { mutableStateOf(false) }
+    var activeInfo by rememberSaveable { mutableStateOf<InfoTopic?>(null) }
     val groups = settingsGroups(config, launcherIconHidden, onConfigChange, onLauncherIconHiddenChange) {
         confirmation = it
         showConfirmation = true
@@ -81,13 +86,22 @@ private fun CouiSettingsPage(
                         }
                         group.items.forEach { setting ->
                             item(key = setting.title) {
-                                SwitchPreference(
-                                    title = stringResource(setting.title),
-                                    summary = stringResource(setting.summary),
-                                    startAction = { CouiRowIcon(setting.icon) },
-                                    checked = setting.checked,
-                                    onCheckedChange = setting.onCheckedChange,
-                                )
+                                val topic = setting.infoTopic
+                                if (topic != null) {
+                                    CouiSwitchInfoPreference(
+                                        setting = setting,
+                                        infoTopic = topic,
+                                        onShowInfo = { activeInfo = topic },
+                                    )
+                                } else {
+                                    SwitchPreference(
+                                        title = stringResource(setting.title),
+                                        summary = stringResource(setting.summary),
+                                        startAction = { CouiRowIcon(setting.icon) },
+                                        checked = setting.checked,
+                                        onCheckedChange = setting.onCheckedChange,
+                                    )
+                                }
                             }
                         }
                     }
@@ -95,6 +109,11 @@ private fun CouiSettingsPage(
             }
         }
     }
+    FeatureInfoDialog(
+        topic = activeInfo,
+        style = InterfaceStyle.COUI,
+        onDismiss = { activeInfo = null },
+    )
     // Keep the request through the close animation, outside the lazy list.
     val request = confirmation
     if (request != null) {
@@ -117,6 +136,55 @@ private fun CouiSettingsPage(
                 },
             )
         }
+    }
+}
+
+@Composable
+private fun CouiSwitchInfoPreference(
+    setting: SettingEntry,
+    infoTopic: InfoTopic,
+    onShowInfo: () -> Unit,
+) {
+    val colors = COUITheme.colorScheme
+    val haptics = LocalHapticFeedback.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val titleText = stringResource(setting.title)
+    BasicComponent(
+        startAction = { CouiRowIcon(setting.icon) },
+        role = Role.Switch,
+        interactionSource = interactionSource,
+        onClick = {
+            haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
+            setting.onCheckedChange(!setting.checked)
+        },
+        endActions = {
+            Switch(
+                checked = setting.checked,
+                onCheckedChange = setting.onCheckedChange,
+            )
+        },
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = titleText,
+                style = COUITheme.textStyles.headlineXS,
+                color = colors.labelPrimary,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            InfoIconButton(
+                style = InterfaceStyle.COUI,
+                contentDescription = stringResource(infoTopic.titleRes),
+                onClick = onShowInfo,
+            )
+        }
+        Text(
+            text = stringResource(setting.summary),
+            style = COUITheme.textStyles.bodyS,
+            color = colors.labelSecondary,
+        )
     }
 }
 

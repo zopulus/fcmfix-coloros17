@@ -11,6 +11,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.vectorResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import io.github.suqi8.coui.kmp.basic.*
 import io.github.suqi8.coui.kmp.icon.COUIIcons
@@ -48,68 +49,164 @@ internal fun FcmfixInterface(
     apps: List<InstalledApp>,
     statistics: StatisticsSnapshot,
     versionName: String,
+    versionCode: Int,
     launcherIconHidden: Boolean,
+    isCheckingUpdate: Boolean,
+    autoCheckUpdate: Boolean,
+    availableUpdate: AppUpdateInfo?,
     onConfigChange: (FcmfixConfig) -> Unit,
     onLauncherIconHiddenChange: (Boolean) -> Unit,
     onOpenDiagnostics: () -> Unit,
-    onOpenProject: () -> Unit,
     onReloadApps: () -> Unit,
     onReconnectFcm: () -> Unit,
     onClearStatistics: () -> Unit,
+    onCheckUpdate: () -> Unit,
+    onAutoCheckUpdateChange: (Boolean) -> Unit,
+    onDismissUpdate: () -> Unit,
 ) {
     val statisticsSelection = rememberSaveable { mutableStateOf<Long?>(null) }
+    var subPageDepth by rememberSaveable { mutableIntStateOf(0) }
     val clearStatsAndReset: () -> Unit = {
         statisticsSelection.value = null
         onClearStatistics()
     }
     Box(
         Modifier.fillMaxSize().resetStatisticsOnBlankTap(
-            initialTab == MainTab.STATISTICS && statisticsSelection.value != null,
+            subPageDepth == 0 && initialTab == MainTab.STATISTICS && statisticsSelection.value != null,
             statisticsSelection,
         )
     ) {
         when (style) {
             InterfaceStyle.MD3 -> FcmfixTheme {
-                FcmfixApp(
-                    initialTab = initialTab,
-                    style = style,
-                    onTabChange = onTabChange,
-                    onStyleChange = onStyleChange,
-                    state = state,
-                    apps = apps,
-                    statistics = statistics,
-                    statisticsSelection = statisticsSelection,
-                    versionName = versionName,
-                    launcherIconHidden = launcherIconHidden,
-                    onConfigChange = onConfigChange,
-                    onLauncherIconHiddenChange = onLauncherIconHiddenChange,
-                    onOpenDiagnostics = onOpenDiagnostics,
-                    onOpenProject = onOpenProject,
-                    onReloadApps = onReloadApps,
-                    onReconnectFcm = onReconnectFcm,
-                    onClearStatistics = clearStatsAndReset,
+                SubPageOverlayLayer(
+                    visible = subPageDepth >= 1,
+                    backEnabled = subPageDepth == 1 && availableUpdate == null,
+                    maxDimAlpha = COLOROS_UNDERLAY_DIM_MAX_ALPHA,
+                    onDismissed = { subPageDepth = 0 },
+                    underlay = {
+                        FcmfixApp(
+                            initialTab = initialTab,
+                            style = style,
+                            onTabChange = onTabChange,
+                            onStyleChange = onStyleChange,
+                            state = state,
+                            apps = apps,
+                            statistics = statistics,
+                            statisticsSelection = statisticsSelection,
+                            versionName = versionName,
+                            launcherIconHidden = launcherIconHidden,
+                            onConfigChange = onConfigChange,
+                            onLauncherIconHiddenChange = onLauncherIconHiddenChange,
+                            onOpenDiagnostics = onOpenDiagnostics,
+                            onOpenAbout = { subPageDepth = 1 },
+                            onReloadApps = onReloadApps,
+                            onReconnectFcm = onReconnectFcm,
+                            onClearStatistics = clearStatsAndReset,
+                        )
+                    },
+                    overlay = { closeAbout ->
+                        SubPageOverlayLayer(
+                            visible = subPageDepth >= 2,
+                            backEnabled = subPageDepth == 2 && availableUpdate == null,
+                            maxDimAlpha = COLOROS_UNDERLAY_DIM_MAX_ALPHA,
+                            onDismissed = { subPageDepth = 1 },
+                            underlay = {
+                                Md3AboutScreen(
+                                    versionName = versionName,
+                                    versionCode = versionCode,
+                                    isCheckingUpdate = isCheckingUpdate,
+                                    autoCheckUpdate = autoCheckUpdate,
+                                    onCheckUpdate = onCheckUpdate,
+                                    onAutoCheckUpdateChange = onAutoCheckUpdateChange,
+                                    onOpenLicenses = { subPageDepth = 2 },
+                                    onBack = closeAbout,
+                                )
+                            },
+                            overlay = { closeLicenses ->
+                                Md3OpenSourceScreen(onBack = closeLicenses)
+                            },
+                        )
+                    },
                 )
+                UpdateAvailableDialog(availableUpdate, style, onDismissUpdate)
             }
             InterfaceStyle.COUI -> COUITheme(controller = remember { ThemeController(ColorSchemeMode.System) }) {
-                CouiFcmfixApp(
-                    initialTab = initialTab,
-                    onStyleChange = onStyleChange,
-                    onTabChange = onTabChange,
-                    style = style,
-                    state = state,
-                    apps = apps,
-                    statistics = statistics,
-                    statisticsSelection = statisticsSelection,
-                    versionName = versionName,
-                    launcherIconHidden = launcherIconHidden,
-                    onConfigChange = onConfigChange,
-                    onLauncherIconHiddenChange = onLauncherIconHiddenChange,
-                    onOpenDiagnostics = onOpenDiagnostics,
-                    onOpenProject = onOpenProject,
-                    onReloadApps = onReloadApps,
-                    onReconnectFcm = onReconnectFcm,
-                    onClearStatistics = clearStatsAndReset,
-                )
+                var retainedCouiUpdate by remember { mutableStateOf(availableUpdate) }
+                if (availableUpdate != null && retainedCouiUpdate != availableUpdate) {
+                    retainedCouiUpdate = availableUpdate
+                }
+                val couiUpdateMounted = availableUpdate != null || retainedCouiUpdate != null
+                val rootBackdrop = if (couiUpdateMounted) rememberPageBackdrop() else null
+                Box(Modifier.fillMaxSize()) {
+                    Box(
+                        Modifier.fillMaxSize()
+                            .then(if (rootBackdrop != null) Modifier.layerBackdrop(rootBackdrop) else Modifier)
+                    ) {
+                        SubPageOverlayLayer(
+                            visible = subPageDepth >= 1,
+                            backEnabled = subPageDepth == 1 && !couiUpdateMounted,
+                            maxDimAlpha = COLOROS_UNDERLAY_DIM_MAX_ALPHA,
+                            onDismissed = { subPageDepth = 0 },
+                            underlay = {
+                                CouiFcmfixApp(
+                                    initialTab = initialTab,
+                                    onStyleChange = onStyleChange,
+                                    onTabChange = onTabChange,
+                                    style = style,
+                                    state = state,
+                                    apps = apps,
+                                    statistics = statistics,
+                                    statisticsSelection = statisticsSelection,
+                                    versionName = versionName,
+                                    launcherIconHidden = launcherIconHidden,
+                                    onConfigChange = onConfigChange,
+                                    onLauncherIconHiddenChange = onLauncherIconHiddenChange,
+                                    onOpenDiagnostics = onOpenDiagnostics,
+                                    onOpenAbout = { subPageDepth = 1 },
+                                    onReloadApps = onReloadApps,
+                                    onReconnectFcm = onReconnectFcm,
+                                    onClearStatistics = clearStatsAndReset,
+                                )
+                            },
+                            overlay = { closeAbout ->
+                                SubPageOverlayLayer(
+                                    visible = subPageDepth >= 2,
+                                    backEnabled = subPageDepth == 2 && !couiUpdateMounted,
+                                    maxDimAlpha = COLOROS_UNDERLAY_DIM_MAX_ALPHA,
+                                    onDismissed = { subPageDepth = 1 },
+                                    underlay = {
+                                        CouiAboutScreen(
+                                            versionName = versionName,
+                                            versionCode = versionCode,
+                                            isCheckingUpdate = isCheckingUpdate,
+                                            autoCheckUpdate = autoCheckUpdate,
+                                            onCheckUpdate = onCheckUpdate,
+                                            onAutoCheckUpdateChange = onAutoCheckUpdateChange,
+                                            onOpenLicenses = { subPageDepth = 2 },
+                                            onBack = closeAbout,
+                                        )
+                                    },
+                                    overlay = { closeLicenses ->
+                                        CouiOpenSourceScreen(onBack = closeLicenses)
+                                    },
+                                )
+                            },
+                        )
+                    }
+                    if (couiUpdateMounted) {
+                        CompositionLocalProvider(LocalPageBackdrop provides rootBackdrop) {
+                            UpdateAvailableDialog(
+                                updateInfo = availableUpdate,
+                                style = style,
+                                onDismiss = onDismissUpdate,
+                                retainedCouiInfo = retainedCouiUpdate,
+                                onCouiDismissFinished = {
+                                    if (availableUpdate == null) retainedCouiUpdate = null
+                                },
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -130,7 +227,7 @@ private fun CouiFcmfixApp(
     onConfigChange: (FcmfixConfig) -> Unit,
     onLauncherIconHiddenChange: (Boolean) -> Unit,
     onOpenDiagnostics: () -> Unit,
-    onOpenProject: () -> Unit,
+    onOpenAbout: () -> Unit,
     onReloadApps: () -> Unit,
     onReconnectFcm: () -> Unit,
     onClearStatistics: () -> Unit,
@@ -150,7 +247,7 @@ private fun CouiFcmfixApp(
                     couiHomeItems(
                         state, apps, statistics, versionName,
                         { openTab(MainTab.APPS) }, { openTab(MainTab.STATISTICS) },
-                        onOpenDiagnostics, onOpenProject,
+                        onOpenDiagnostics, onOpenAbout,
                         onShowHookDetails = {
                             retainedFailures = state.failedHooks
                             showHookDetails = true
@@ -339,7 +436,7 @@ private fun LazyListScope.couiHomeItems(
     openApps: () -> Unit,
     openStatistics: () -> Unit,
     openDiagnostics: () -> Unit,
-    openProject: () -> Unit,
+    openAbout: () -> Unit,
     onShowHookDetails: () -> Unit,
 ) {
     item(key = "status") {
@@ -370,7 +467,7 @@ private fun LazyListScope.couiHomeItems(
     if (state.xposedConnected && state.failedHooks.isNotEmpty()) {
         item(key = "hook_health") {
             TopTips(
-                text = stringResource(R.string.home_hook_degraded, state.failedHooks.size),
+                text = pluralStringResource(R.plurals.home_hook_degraded, state.failedHooks.size, state.failedHooks.size),
                 actionText = stringResource(R.string.home_hook_details),
                 onAction = onShowHookDetails,
                 modifier = Modifier.couiCardSpacing(),
@@ -423,7 +520,7 @@ private fun LazyListScope.couiHomeItems(
                 }
                 item {
                     ArrowPreference(title = stringResource(R.string.home_project),
-                        startAction = { CouiRowIcon(COUIIcons.Info) }, onClick = openProject)
+                        startAction = { CouiRowIcon(COUIIcons.Info) }, onClick = openAbout)
                 }
             }
         }

@@ -1,5 +1,5 @@
-Material Symbols Rounded by Google
-Source: https://github.com/google/material-design-icons
+Material Symbols Rounded by Google — https://github.com/google/material-design-icons
+COUI 2.0.0 — https://github.com/suqi8/coui
 
 
                                  Apache License

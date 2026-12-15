@@ -69,13 +69,12 @@ public final class OplusGoogleNetworkFix extends XposedModule {
      * fails. Invoked from BroadcastFix's single broadcastIntentWithFeature entry hook so
      * system_server does not install two separate Xposed hooks on every broadcast in Android.
      */
-    static boolean clearGoogleRestrictBroadcastIfNeeded(Intent intent) {
-        if (!GOOGLE_RESTRICT_CHANGE.equals(intent.getAction())) return false;
+    static void clearGoogleRestrictBroadcastIfNeeded(Intent intent) {
+        if (!GOOGLE_RESTRICT_CHANGE.equals(intent.getAction())) return;
         if (intent.getBooleanExtra("restrict_enable", false)) {
             intent.putExtra("restrict_enable", false);
             printLog("Oplus Google restrict broadcast cleared in system_server", true);
         }
-        return true;
     }
 
     /**
@@ -168,13 +167,10 @@ public final class OplusGoogleNetworkFix extends XposedModule {
      * checked at runtime here instead of being requested by the module APK.
      */
     @android.annotation.SuppressLint("MissingPermission")
-    static void triggerGmsReconnectOrHeartbeat() {
+    static boolean triggerGmsReconnectOrHeartbeat() {
         try {
-            if (context == null) return;
-            if (context.checkSelfPermission("android.permission.INTERACT_ACROSS_USERS")
-                    != PackageManager.PERMISSION_GRANTED) {
-                return;
-            }
+            if (context == null || context.checkSelfPermission("android.permission.INTERACT_ACROSS_USERS")
+                    != PackageManager.PERMISSION_GRANTED) return false;
             android.os.UserHandle user = android.os.Process.myUserHandle();
             for (String action : new String[]{
                     "com.google.android.intent.action.GCM_RECONNECT",
@@ -184,8 +180,10 @@ public final class OplusGoogleNetworkFix extends XposedModule {
                 context.sendBroadcastAsUser(intent, user);
             }
             printLog("Manual FCM reconnect/heartbeat requested", true);
+            return true;
         } catch (Throwable e) {
             printLog("Manual FCM reconnect/heartbeat failed: " + e);
+            return false;
         }
     }
 

@@ -18,6 +18,7 @@
     <string name="home_abi_page_size">%1$s (%2$dK)</string>
     <string name="home_fcm">FCM app wake-up</string>
     <string name="home_diagnostics">Google Play services diagnostics</string>
+    <string name="home_diagnostics_unavailable">Could not open Google Play services diagnostics</string>
     <string name="home_project">About Fcmfix</string>
     <string name="apps_count">Enabled apps: %1$d / %2$d</string>
     <string name="apps_count_refresh">Enabled apps: %1$d / %2$d · Refreshing</string>
@@ -48,6 +49,7 @@
     <string name="settings_style_coui">COUI</string>
     <string name="settings_wifi_heartbeat">Adaptive Wi-Fi heartbeat</string>
     <string name="settings_wifi_heartbeat_hint">Tighten FCM heartbeat on Wi-Fi networks that drop idle connections</string>
+    <string name="settings_wifi_heartbeat_info">Tightens heartbeat intervals to keep FCM connected when Wi-Fi repeatedly drops idle connections due to short NAT timeouts.</string>
     <string name="settings_notifications">App wake-up and notifications</string>
     <string name="settings_new_apps">Automatically allow new apps</string>
     <string name="settings_new_apps_hint">Enable newly installed FCM apps by default</string>
@@ -60,12 +62,19 @@
     <string name="settings_hide_launcher_hint">Hide the Fcmfix launcher icon while the module keeps running</string>
     <string name="settings_hide_confirm">Hide the launcher icon?</string>
     <string name="settings_hide_confirm_hint">Open Fcmfix from the LSPosed module page. Turn off this setting to restore the launcher icon.</string>
+    <string name="settings_launcher_toggle_failed">Could not update launcher icon visibility</string>
+    <string name="settings_default_save_failed">Could not save default settings. Reopen the page to retry.</string>
+    <string name="settings_save_failed">Could not save settings. Please try again.</string>
     <string name="action_cancel">Cancel</string>
     <string name="action_close">Close</string>
+    <string name="action_got_it">Got it</string>
     <string name="action_clear">Clear</string>
     <string name="action_reconnect">Reconnect</string>
     <string name="action_hide">Hide</string>
-    <string name="home_hook_degraded">%1$d system hook(s) unavailable after update</string>
+    <plurals name="home_hook_degraded">
+        <item quantity="one">%1$d system hook unavailable after update</item>
+        <item quantity="other">%1$d system hooks unavailable after update</item>
+    </plurals>
     <string name="home_hook_details">Details</string>
     <string name="home_hook_dialog_title">Hook compatibility check</string>
     <string name="nav_statistics">Statistics</string>
@@ -74,10 +83,14 @@
     <string name="stats_reconnecting">Checking…</string>
     <string name="stats_connected_short">Connected</string>
     <string name="stats_disconnected_short">Disconnected</string>
-    <string name="stats_pushes_count">%1$d pushes in current session</string>
+    <plurals name="stats_pushes_count">
+        <item quantity="one">%1$d push in current session</item>
+        <item quantity="other">%1$d pushes in current session</item>
+    </plurals>
     <string name="stats_clear">Clear statistics</string>
     <string name="stats_clear_confirm">Clear statistics?</string>
     <string name="stats_clear_confirm_hint">This clears recorded push history and resets the chart from now.</string>
+    <string name="stats_clear_failed">Could not clear statistics</string>
     <string name="stats_cleared">Statistics cleared</string>
     <string name="stats_link_wifi_default">Wi-Fi · Default heartbeat</string>
     <string name="stats_link_wifi_disabled">Wi-Fi · Adaptive heartbeat off</string>
@@ -89,12 +102,21 @@
     <string name="stats_link_offline">No internet connection</string>
     <string name="stats_loading">Loading statistics…</string>
     <string name="stats_unavailable">Statistics unavailable</string>
-    <string name="stats_summary_connected">Connected · %1$d pushes</string>
-    <string name="stats_summary_disconnected">Disconnected · %1$d pushes</string>
+    <plurals name="stats_summary_connected">
+        <item quantity="one">Connected · %1$d push</item>
+        <item quantity="other">Connected · %1$d pushes</item>
+    </plurals>
+    <plurals name="stats_summary_disconnected">
+        <item quantity="one">Disconnected · %1$d push</item>
+        <item quantity="other">Disconnected · %1$d pushes</item>
+    </plurals>
     <string name="stats_summary_unknown">Connection status unknown</string>
     <string name="stats_recent_apps">Recent push apps</string>
     <string name="stats_no_recent_apps">No push broadcasts</string>
-    <string name="stats_app_summary">%1$d broadcasts · %2$s</string>
+    <plurals name="stats_app_summary">
+        <item quantity="one">%1$d broadcast · %2$s</item>
+        <item quantity="other">%1$d broadcasts · %2$s</item>
+    </plurals>
     <string name="stats_unclassified">Unknown result %1$d</string>
     <string name="stats_delay_milliseconds">%1$d ms</string>
     <string name="stats_delay_seconds">%1$s s</string>
@@ -102,13 +124,49 @@
     <string name="stats_success_count">Successful broadcasts %1$d</string>
     <string name="stats_failure_count">Failed broadcasts %1$d</string>
     <string name="stats_no_delay">No broadcast times from FCM Diagnostics</string>
-    <string name="stats_average">Average broadcast time %1$s (%2$d samples)</string>
-    <string name="stats_tile_description">%1$s, %2$d broadcasts</string>
+    <plurals name="stats_average">
+        <item quantity="one">Average broadcast time %1$s (%2$d sample)</item>
+        <item quantity="other">Average broadcast time %1$s (%2$d samples)</item>
+    </plurals>
+    <plurals name="stats_tile_description">
+        <item quantity="one">%1$s, %2$d broadcast</item>
+        <item quantity="other">%1$s, %2$d broadcasts</item>
+    </plurals>
     <string name="stats_chart_distribution">Push distribution</string>
     <string name="stats_chart_latency_unit">Latency (ms)</string>
     <string name="stats_connection_unavailable">No connection history</string>
     <string name="stats_connection_history">Connection status</string>
+    <string name="stats_connection_history_info">FCM connection history over the last 6 hours (or since boot if shorter).</string>
     <string name="stats_current_connection">Return to the current FCM connection</string>
     <string name="stats_connected">FCM connected</string>
     <string name="stats_disconnected">FCM disconnected</string>
+    <string name="action_back">Back</string>
+    <string name="about_title">About</string>
+    <string name="about_version">Version: %1$s (%2$d)</string>
+    <string name="about_open_source_and_sponsor">Open source &amp; sponsor</string>
+    <string name="about_sponsor_desc">Free and open source with no ads. Maintained upon upstream fcmfix for ColorOS 17 — star on GitHub or sponsor on Afdian to support ongoing system updates and UI polish.</string>
+    <string name="about_github">GitHub</string>
+    <string name="about_repo_button">Repository</string>
+    <string name="about_afdian">Afdian</string>
+    <string name="about_sponsor_button">Sponsor</string>
+    <string name="about_version_and_license">Version &amp; licenses</string>
+    <string name="about_check_update">Check for updates</string>
+    <string name="about_checking_update">Checking…</string>
+    <string name="about_auto_check_update">Check for updates at startup</string>
+    <string name="about_licenses">Open-source licenses</string>
+    <string name="about_licenses_summary">Project, upstream, and third-party notices</string>
+    <string name="about_update_found">Update available: %1$s</string>
+    <string name="about_update_default_notes">A newer release is available on GitHub.</string>
+    <string name="about_update_later">Later</string>
+    <string name="about_update_now">Update</string>
+    <string name="about_up_to_date">Already up to date</string>
+    <string name="about_no_release">No release found yet</string>
+    <string name="about_check_failed">Update check failed: %1$s</string>
+    <string name="oss_project_group">Project &amp; upstream</string>
+    <string name="oss_third_party_group">Third-party libraries</string>
+    <string name="oss_project_summary">Copyright © 2026 zopulus</string>
+    <string name="oss_mit_dialog_title">MIT License</string>
+    <string name="oss_project_home">Project page</string>
+    <string name="oss_visit_repo">Open repository</string>
+    <string name="oss_meta_format">License: %1$s  ·  Author: %2$s</string>
 </resources>

@@ -5,7 +5,7 @@ import java.util.concurrent.atomic.AtomicLong;
 
 /** Package attribution and expiry are one immutable record, replaced atomically per UID. */
 public final class FcmDeliveryWindow {
-    private static final long WINDOW_DURATION_MS = 20_000L;
+    public static final long WINDOW_DURATION_MS = 20_000L;
 
     private static final class Entry {
         final String packageName;
@@ -40,5 +40,10 @@ public final class FcmDeliveryWindow {
 
     public boolean contains(int uid, String target, long now) {
         return target != null && target.equals(packageName(uid, now));
+    }
+
+    public void removePackage(String packageName) {
+        if (packageName == null || packageName.isEmpty() || entries.isEmpty()) return;
+        entries.entrySet().removeIf(item -> packageName.equals(item.getValue().packageName));
     }
 }

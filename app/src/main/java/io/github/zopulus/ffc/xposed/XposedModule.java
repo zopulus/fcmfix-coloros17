@@ -220,10 +220,6 @@ public abstract class XposedModule {
         public void onReceive(Context _context, Intent intent) {
             String action = intent.getAction();
             if (Intent.ACTION_USER_UNLOCKED.equals(action)) {
-                try {
-                    context.unregisterReceiver(unlockBroadcastReceive);
-                } catch (Throwable ignored) {
-                }
                 callAllOnCanReadConfig();
             }
         }
@@ -338,13 +334,14 @@ public abstract class XposedModule {
                         } else if (ConfigSchema.ACTION_REFRESH_STATISTICS.equals(action)
                                 && "android".equals(selfPackageName)) {
                             HookInstaller.reportAsync(context, selfPackageName, false);
-                            PushEventReporter.requestUiRefresh(context, intent.getBooleanExtra("resetCache", false));
+                            PushEventReporter.onManagerRefresh(context, intent.getBooleanExtra("resetCache", false));
                         } else if (ConfigSchema.ACTION_RECONNECT_FCM.equals(action)
                                 && "android".equals(selfPackageName)) {
-                            OplusGoogleNetworkFix.triggerGmsReconnectOrHeartbeat();
-                            PushEventReporter.requestUiRefresh(context);
-                            PushEventReporter.requestDiagnostics(context, true);
-                            if (isOrderedBroadcast()) setResultCode(android.app.Activity.RESULT_OK);
+                            boolean sent = OplusGoogleNetworkFix.triggerGmsReconnectOrHeartbeat();
+                            if (isOrderedBroadcast()) {
+                                setResultCode(sent ? android.app.Activity.RESULT_OK : android.app.Activity.RESULT_CANCELED);
+                            }
+                            if (sent) PushEventReporter.refreshAfterReconnect(context);
                         }
                     }
                 };
@@ -373,10 +370,11 @@ public abstract class XposedModule {
         }
     }
 
+    private static final int MY_USER_ID = android.os.Process.myUid() / 100_000;
+
     private static boolean isCurrentUserAppUid(int uid) {
         // Never attribute a work-profile sender to the personal-profile target.
-        return uid >= 10000 && android.os.UserHandle.getUserHandleForUid(uid)
-                .equals(android.os.Process.myUserHandle());
+        return uid >= 10_000 && (uid / 100_000) == MY_USER_ID;
     }
 
     private static final java.util.concurrent.ConcurrentHashMap<Method, Integer> ATTRIBUTION_INDICES =
@@ -480,6 +478,7 @@ public abstract class XposedModule {
                 if (index >= 0) {
                     int callerUid = (Integer) args.get(index);
                     String methodName = method.getName();
+                    int targetAppUid = -1;
                     // Validate the actual callee too, not only the Intent destination.
                     if ("isAppClassifyRestricted".equals(methodName)) {
                         if (!target.equals(args.get(1))) return false;
@@ -488,13 +487,18 @@ public abstract class XposedModule {
                         Object info = readServiceRecordAppInfo(args.get(serviceIndex));
                         if (!(info instanceof android.content.pm.ApplicationInfo appInfo)
                                 || !target.equals(appInfo.packageName)) return false;
+                        targetAppUid = appInfo.uid;
                     }
                     boolean gms = isGmsUid(callerUid);
                     boolean selfInWindow = false;
                     if (!gms && isCurrentUserAppUid(callerUid)
                             && OplusProxyFix.isInFcmDeliveryWindow(callerUid, target)) {
-                        String[] packages = context.getPackageManager().getPackagesForUid(callerUid);
-                        selfInWindow = packages != null && java.util.Arrays.asList(packages).contains(target);
+                        if (targetAppUid >= 10000) {
+                            selfInWindow = callerUid == targetAppUid;
+                        } else {
+                            String[] packages = context.getPackageManager().getPackagesForUid(callerUid);
+                            selfInWindow = packages != null && java.util.Arrays.asList(packages).contains(target);
+                        }
                     }
                     boolean gcmBind = "isAllowStartFromBindService".equals(methodName)
                             && "bsgcm".equals(args.get(5));
